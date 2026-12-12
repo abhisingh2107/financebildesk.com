@@ -1,0 +1,41 @@
+{
+  "url": "http://127.0.0.1:8081/",
+  "viewports": {
+    "desktop": {
+      "width": 1280,
+      "height": 800,
+      "status": 200,
+      "title": "Auric",
+      "hasCanvas": false,
+      "bodyTextLen": 804,
+      "bodyTextHash": "d974af66a847b9655ab74a4c04d499f3a448ad25685f9556aae9ad56a9366f9d",
+      "bodyTextPrefix": "Auric Sign in TASK DESK Proof in. Rupees out. Calling shifts, ap",
+      "horizontalOverflow": false,
+      "consoleErrors": [],
+      "pageErrors": [],
+      "screenshot": "/workspace/screenshots/app-builder-built.png"
+    },
+    "mobile": {
+      "width": 390,
+      "height": 844,
+      "status": 200,
+      "title": "Auric",
+      "hasCanvas": false,
+      "bodyTextLen": 804,
+      "bodyTextHash": "d974af66a847b9655ab74a4c04d499f3a448ad25685f9556aae9ad56a9366f9d",
+      "bodyTextPrefix": "Auric Sign in TASK DESK Proof in. Rupees out. Calling shifts, ap",
+      "horizontalOverflow": false,
+      "consoleErrors": [],
+      "pageErrors": [],
+      "screenshot": "/workspace/screenshots/app-builder-built-mobile.png"
+    }
+  },
+  "brandWarnings": [],
+  "authWarnings": [],
+  "verdictFile": "/workspace/screenshots/app-builder-built.json",
+  "divergesFromBaseline": true,
+  "baselineReasons": [
+    "desktop: body text changed (713 -> 804 chars, hash mismatch)",
+    "mobile: body text changed (713 -> 804 chars, hash mismatch)"
+  ]
+}

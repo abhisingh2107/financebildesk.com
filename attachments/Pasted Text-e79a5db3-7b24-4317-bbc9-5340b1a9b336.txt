@@ -1,0 +1,353 @@
+Build a fully functional, modern, responsive Task Earning Website where users can earn money by completing tasks posted by the Admin.
+
+The website should have two main panels:
+
+1. User Dashboard
+2. Admin Dashboard
+
+TECHNOLOGY:
+
+- Frontend: React.js
+- Backend: Firebase
+- Authentication: Firebase Authentication
+- Database: Firebase Firestore
+- File Storage: Firebase Storage
+- Hosting: Firebase Hosting
+- Responsive design for mobile, tablet, and desktop.
+
+1. USER AUTHENTICATION
+
+Create a complete Firebase Authentication system.
+
+Features:
+
+- Sign up with Name, Email, and Password.
+- Login with Email and Password.
+- Forgot Password.
+- Email verification.
+- Unique User ID (UID) for every user.
+- Secure logout.
+- User data automatically saved in Firebase Firestore.
+
+2. USER DASHBOARD
+
+Create a professional dashboard showing:
+
+- Total Earnings
+- Available Balance
+- Pending Earnings
+- Completed Tasks
+- Rejected Tasks
+- Total Withdrawals
+
+Display all task categories separately.
+
+3. TASK CATEGORIES
+
+Create four separate task sections.
+
+A. CALLING JOB
+
+- Admin posts calling tasks.
+- Show task title, description, instructions, and reward.
+- Display contact number if provided by Admin.
+- User completes the calling task.
+- User submits required proof.
+- Admin verifies the submission.
+- Reward gets credited to the wallet after approval.
+
+B. APP DOWNLOAD TASK
+
+- Admin posts application download tasks.
+- Show app name, download link, instructions, and reward.
+- User downloads and completes the required activity.
+- User uploads screenshot proof.
+- Admin approves or rejects the submission.
+
+C. REVIEW TASK
+
+- Admin posts review tasks.
+- Display platform name, review instructions, and reward.
+- User completes the review.
+- User submits review screenshot or URL.
+- Admin verifies the submission.
+
+D. QR WORK
+
+- Admin uploads QR codes.
+- Users can view and download QR codes.
+- Display QR task instructions and reward.
+- Users complete the QR-related task.
+- Users submit screenshot or other required proof.
+- Admin verifies and approves the task.
+
+Every task must have:
+
+- Task ID
+- Task Title
+- Description
+- Reward Amount
+- Instructions
+- Start Date
+- Deadline
+- Task Status
+- Proof Submission Option
+
+Task statuses:
+
+- Available
+- Submitted
+- Pending Verification
+- Approved
+- Rejected
+
+4. WALLET SYSTEM
+
+Create a separate Wallet section.
+
+Display:
+
+- Available Balance
+- Pending Balance
+- Total Earnings
+- Total Withdrawn
+
+Withdrawal functionality:
+
+- Minimum withdrawal amount configurable by Admin.
+- Enter withdrawal amount.
+- Select payment method.
+- UPI ID field.
+- Bank account details option.
+- Submit withdrawal request.
+
+Withdrawal statuses:
+
+- Pending
+- Approved
+- Processing
+- Paid
+- Rejected
+
+Important:
+When a user requests a withdrawal, the requested amount must be reserved or deducted from their available balance using a secure Firebase transaction.
+
+If Admin rejects the withdrawal, refund the reserved amount to the user's available balance.
+
+Never allow negative wallet balances or duplicate withdrawals.
+
+5. USER PROFILE
+
+Create a separate Profile section.
+
+Display:
+
+- Profile Picture
+- Full Name
+- Email
+- Unique Firebase UID
+- Registration Date
+- Total Completed Tasks
+- Total Earnings
+
+Allow users to:
+
+- Update their name.
+- Update profile picture.
+- Change password.
+- View transaction history.
+- View withdrawal history.
+
+6. ADMIN DASHBOARD
+
+Create a secure Admin Panel.
+
+Only authorized Admin accounts should access this panel.
+
+Admin features:
+
+A. DASHBOARD
+
+- Total Registered Users
+- Total Active Users
+- Total Tasks
+- Total Task Submissions
+- Pending Task Approvals
+- Total Approved Tasks
+- Pending Withdrawal Requests
+- Total Amount Paid
+- Total Platform Earnings (if applicable)
+
+B. TASK MANAGEMENT
+Admin can:
+
+- Create new tasks.
+- Select task category.
+- Add task title.
+- Add description.
+- Add instructions.
+- Set reward amount.
+- Add external links.
+- Upload QR codes and images.
+- Set task deadlines.
+- Edit existing tasks.
+- Delete or deactivate tasks.
+- View all submissions.
+
+C. TASK VERIFICATION
+Admin can:
+
+- View submitted proofs.
+- View user UID.
+- View screenshots.
+- Approve submissions.
+- Reject submissions.
+- Add rejection reason.
+
+When approved, the reward should automatically be credited to the user's wallet exactly once.
+
+D. WITHDRAWAL MANAGEMENT
+
+Admin can:
+
+- View all withdrawal requests.
+- Search withdrawal requests by User UID.
+- View user name and email.
+- View UPI ID or bank details.
+- View requested amount.
+- Approve withdrawal.
+- Mark withdrawal as Paid.
+- Reject withdrawal.
+- Add payment reference/UTR number.
+
+E. USER MANAGEMENT
+
+Create a dedicated User Management section.
+
+Admin can:
+
+- Search users by Firebase UID.
+- Search by name.
+- Search by email.
+- View complete user profiles.
+- View wallet balance.
+- View task history.
+- View withdrawal history.
+- Activate or suspend accounts.
+
+7. FIREBASE DATABASE STRUCTURE
+
+Use Firebase Firestore with these collections:
+
+users
+tasks
+taskSubmissions
+wallets
+transactions
+withdrawalRequests
+adminSettings
+notifications
+
+Store all user and platform data in Firebase.
+
+Use Firebase Storage for:
+
+- Profile pictures.
+- Task images.
+- QR code images.
+- Task proof screenshots.
+
+8. SECURITY REQUIREMENTS
+
+This is extremely important.
+
+- Never expose Firebase service account private keys in frontend code.
+- Use Firebase Authentication.
+- Configure strict Firestore Security Rules.
+- Only Admin can create, edit, or delete tasks.
+- Users can only access their own private data.
+- Users cannot modify their wallet balance directly.
+- Wallet credits must happen through trusted backend Cloud Functions.
+- Use server-side validation for task approvals and withdrawals.
+- Prevent duplicate task rewards.
+- Prevent duplicate withdrawal requests.
+- Use atomic Firebase transactions.
+- Protect all Admin routes.
+- Store Admin privileges securely using Firebase Custom Claims.
+
+9. DESIGN AND USER INTERFACE
+
+Create a modern professional earning platform.
+
+Design requirements:
+
+- Clean and attractive UI.
+- Mobile-first responsive design.
+- Professional dashboard.
+- Modern cards and icons.
+- Bottom navigation on mobile.
+- Sidebar navigation on desktop.
+- Smooth animations.
+- Loading indicators.
+- Success and error notifications.
+
+Main navigation:
+
+1. Home
+2. Calling Jobs
+3. App Tasks
+4. Review Tasks
+5. QR Work
+6. Wallet
+7. Profile
+
+Admin navigation:
+
+1. Dashboard
+2. Manage Tasks
+3. Task Submissions
+4. Withdrawals
+5. Manage Users
+6. Transactions
+7. Settings
+
+10. ADMIN SETTINGS
+
+Admin should be able to configure:
+
+- Minimum withdrawal amount.
+- Maximum withdrawal amount.
+- Available task categories.
+- Platform maintenance mode.
+- User registration availability.
+- Task rewards.
+- Payment methods.
+- Website name and logo.
+
+11. IMPORTANT DEVELOPMENT INSTRUCTIONS
+
+Do not create just a UI prototype.
+
+Build a fully functional website connected to Firebase.
+
+All buttons, forms, task submissions, wallet operations, profile updates, and admin controls must work.
+
+Use real-time Firestore listeners where appropriate.
+
+Create proper loading, error, and success states.
+
+First configure Firebase Authentication and Firestore, then build the user panel, wallet, and admin panel.
+
+Before completing the project, test:
+
+1. User registration and login.
+2. Task creation by Admin.
+3. Task submission by users.
+4. Admin task verification.
+5. Automatic wallet credit.
+6. Withdrawal requests.
+7. Admin withdrawal approval and rejection.
+8. User search using UID.
+9. Firebase database synchronization.
+
+Deliver a complete, production-ready task earning platform.
