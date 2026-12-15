@@ -11,6 +11,7 @@ export const Route = createRootRoute({
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
+      { name: "admolo-verification", content: "PACX8J1AWZQFMTN1MJVCPRKYME5QEY1P" },
       { title: "Auric" },
       { name: "description", content: "Complete checked tasks and withdraw the balance from your Auric wallet." },
       { name: "theme-color", content: "#17202b" },
