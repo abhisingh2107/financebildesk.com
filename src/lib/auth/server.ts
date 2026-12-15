@@ -121,7 +121,7 @@ const trustedOrigins: string[] = [
   "https://financebildeskcom.vercel.app",
   ...LOCAL_DEV_ORIGINS,
   ...(explicitBaseURL ? [explicitBaseURL] : []),
-];
+]
   : [
       // Host wildcards (matched against Origin's host)
       ...previewAllowedHosts,
