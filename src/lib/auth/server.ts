@@ -115,8 +115,13 @@ const baseURL = explicitBaseURL ?? {
 
 // Origins Better Auth accepts on credentialed POSTs (sign-up/sign-in, etc.).
 // Missing entries here surface as FORBIDDEN "Invalid origin".
-const trustedOrigins: string[] = explicitBaseURL
-  ? [explicitBaseURL, ...LOCAL_DEV_ORIGINS]
+const trustedOrigins: string[] = [
+  "https://financebilldesk.com",
+  "https://www.financebilldesk.com",
+  "https://financebildeskcom.vercel.app",
+  ...LOCAL_DEV_ORIGINS,
+  ...(explicitBaseURL ? [explicitBaseURL] : []),
+];
   : [
       // Host wildcards (matched against Origin's host)
       ...previewAllowedHosts,
