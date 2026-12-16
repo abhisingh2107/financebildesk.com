@@ -381,7 +381,7 @@ export const getTask = createServerFn({ method: "GET" })
     from task_completions c
     where c.user_id = $2
       and c.task_id = t.id
-  )`
+  )`,
       [id, context.userId],
     );
     const row = rows[0];
