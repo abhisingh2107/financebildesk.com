@@ -353,7 +353,13 @@ export const listTasks = createServerFn({ method: "GET" })
       from tasks t
       left join submissions s on s.task_id = t.id and s.user_id = ${context.userId}
       where t.active = true
-      order by t.deadline asc
+  and not exists (
+    select 1
+    from task_completions c
+    where c.user_id = ${context.userId}
+      and c.task_id = t.id
+  )
+order by t.deadline asc
     `;
     return rows
       .filter((row) => settings.categories.includes(row.category) && (category === "all" || row.category === category))
@@ -369,7 +375,13 @@ export const getTask = createServerFn({ method: "GET" })
       `select ${TASK_COLS}, s.status as my_status, t.image_data, s.proof_note, s.proof_url, s.rejection_reason
        from tasks t
        left join submissions s on s.task_id = t.id and s.user_id = $2
-       where t.id = $1`,
+       where t.id = $1
+  and not exists (
+    select 1
+    from task_completions c
+    where c.user_id = $2
+      and c.task_id = t.id
+  )`
       [id, context.userId],
     );
     const row = rows[0];
