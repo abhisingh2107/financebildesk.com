@@ -1,3 +1,4 @@
+import { requireOwner } from "@/lib/play/rbac.server";
 import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware } from "@/lib/auth/middleware";
 import { getSql, type Sql } from "@/lib/db"
@@ -568,7 +569,7 @@ export const adminOverview = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .handler(async ({ context }): Promise<AdminOverview> => {
     const sql = await getSql();
-    await requireAdmin(sql, context.userId);
+    await requireOwner(sql, context.userId);
     const rows = await sql<{
       users: number; active_users: number; tasks: number; submissions: number; pending_approvals: number;
       approved_tasks: number; pending_withdrawals: number; paid_cents: number; credited_cents: number;
