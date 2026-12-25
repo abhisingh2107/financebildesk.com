@@ -1,6 +1,6 @@
 import type { Sql } from "@/lib/db";
 import { pushToUser } from "./push.server";
-import { logAdminAction, requireOwner, requirePermission, type AdminPermission } from "./rbac.server";
+import { ADMIN_PERMISSIONS, logAdminAction, requireOwner, requirePermission, type AdminPermission } from "./rbac.server";
 
 // PART 4: Notify Opponent with strict 30s server-side cooldown
 export async function notifyOpponentServer(sql: Sql, matchId: string, actorUserId: string) {
@@ -68,7 +68,7 @@ export async function issuePlayerWarningServer(
   matchId: string | null,
   reason: string,
 ) {
-  await requirePermission(sql, adminId, "warnings");
+  await requirePermission(sql, adminId, "cheating_reports");
   const cleanReason = reason.trim();
   if (cleanReason.length < 3) throw new Error("Warning reason is required.");
   const id = `warn-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -90,7 +90,7 @@ export async function issuePlayerWarningServer(
 }
 
 export async function removePlayerWarningServer(sql: Sql, adminId: string, warningId: string) {
-  await requirePermission(sql, adminId, "warnings");
+  await requirePermission(sql, adminId, "cheating_reports");
   const rows = await sql<{ user_id: string }>`
     update player_warnings set active = false where id = ${warningId} returning user_id
   `;
@@ -143,16 +143,22 @@ export async function setSecondaryAdminPermissionsServer(
   if (!target[0]) throw new Error("User not found.");
   if (target[0].is_owner) throw new Error("Owner account cannot be downgraded.");
 
+  // Only the 9 Owner-grantable keys are stored
+  const clean: Record<string, boolean> = {};
+  for (const key of ADMIN_PERMISSIONS) {
+    if (permissions && permissions[key] === true) clean[key] = true;
+  }
+
   await sql`update profiles set role = 'admin' where user_id = ${targetUserId}`;
   await sql`
     insert into admin_permissions (user_id, permissions, status, created_by, updated_at)
-    values (${targetUserId}, ${JSON.stringify(permissions)}::jsonb, ${status}, ${ownerId}, now())
+    values (${targetUserId}, ${JSON.stringify(clean)}::jsonb, ${status}, ${ownerId}, now())
     on conflict (user_id) do update
       set permissions = excluded.permissions,
           status = excluded.status,
           updated_at = now()
   `;
-  await logAdminAction(sql, ownerId, "admin_permissions_updated", "admin", targetUserId, { permissions, status });
+  await logAdminAction(sql, ownerId, "admin_permissions_updated", "admin", targetUserId, { permissions: clean, status });
   return { ok: true };
 }
 

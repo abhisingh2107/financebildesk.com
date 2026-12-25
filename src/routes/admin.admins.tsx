@@ -15,19 +15,15 @@ export const Route = createFileRoute("/admin/admins")({
 });
 
 const PERMISSION_LABELS: { key: string; label: string }[] = [
-  { key: "dashboard", label: "Dashboard" },
-  { key: "users", label: "Users" },
-  { key: "deposit", label: "Deposit" },
-  { key: "withdraw", label: "Withdraw" },
-  { key: "tournament", label: "Tournament" },
-  { key: "tdm_matches", label: "TDM Matches" },
-  { key: "disputes", label: "Disputes" },
-  { key: "cheating_reports", label: "Cheating Reports" },
-  { key: "warnings", label: "Warnings" },
-  { key: "wallet", label: "Wallet & Stark Points" },
-  { key: "notifications", label: "Notifications" },
-  { key: "reports", label: "Reports & Logs" },
-  { key: "settings", label: "Settings" },
+  { key: "withdraw", label: "1. Withdrawal" },
+  { key: "deposit", label: "2. Deposit" },
+  { key: "bonus", label: "3. Bonus" },
+  { key: "tournament", label: "4. Tournament" },
+  { key: "tdm_matches", label: "5. TDM Match" },
+  { key: "cheating_reports", label: "6. Cheating & Reports" },
+  { key: "transactions", label: "7. Transaction" },
+  { key: "work_tasks", label: "8. Work Task" },
+  { key: "notifications", label: "9. Notification & Staff Alert" },
 ];
 
 function ManageAdminsPage() {

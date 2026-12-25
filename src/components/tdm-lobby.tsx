@@ -60,7 +60,7 @@ export function TdmLobby() {
   const pool = fee * 2;
   return (
     <div>
-      <PageHead kicker="TDM live 1v1" title="Find a room" lede="Each player pays the entry from the Auric wallet. If a player brings the room card, the winner gets 90%. If staff creates the room, the winner gets 85%. Nothing else is deducted." />
+      <PageHead kicker="Play with Champ" title="Live 1v1 room" lede="Each player pays the entry from the Auric wallet. If a player brings the room card, the winner gets 90%. If staff creates the room, the winner gets 85%. Nothing else is deducted." />
       {lobby.data?.activeMatchId ? (
         <Link to="/tdm/$matchId" params={{ matchId: lobby.data.activeMatchId }} className="mb-4 flex min-h-11 items-center justify-between rounded-3xl bg-ink px-5 text-sm text-paper">
           <span>You are already in a match</span>

@@ -41,6 +41,10 @@ export type Me =
       avatar: string | null;
       role: "user" | "admin";
       status: "active" | "suspended";
+      isOwner: boolean;
+      /** null = full access (owner); otherwise only keys with true are allowed */
+      permissions: Record<string, boolean> | null;
+      isSecondaryAdmin: boolean;
       wallet: WalletSnap;
       approvedCount: number;
       rejectedCount: number;
@@ -211,9 +215,38 @@ async function assertActive(sql: Sql, userId: string) {
 }
 
 async function requireAdmin(sql: Sql, userId: string) {
-  const rows = await sql<{ role: string; status: string }>`select role, status from profiles where user_id = ${userId}`;
+  const rows = await sql<{ role: string; status: string; is_owner: boolean }>`
+    select role, status, coalesce(is_owner, false) as is_owner from profiles where user_id = ${userId}
+  `;
   if (!rows[0] || rows[0].role !== "admin") throw new Error("Admins only.");
   if (rows[0].status === "suspended") throw new Error("Your account is suspended.");
+  // Secondary admins must have an active admin_permissions row
+  if (!rows[0].is_owner) {
+    const ap = await sql<{ status: string }>`
+      select status from admin_permissions where user_id = ${userId}
+    `;
+    if (!ap[0] || ap[0].status !== "active") {
+      throw new Error("Secondary admin access is suspended or not configured.");
+    }
+  }
+}
+
+/** Require a specific permission. Owners always pass. */
+export async function requireAdminPerm(sql: Sql, userId: string, perm: string) {
+  await requireAdmin(sql, userId);
+  const rows = await sql<{ is_owner: boolean; perms: Record<string, boolean> | null; perm_status: string | null }>`
+    select p.is_owner, ap.permissions as perms, ap.status as perm_status
+    from profiles p
+    left join admin_permissions ap on ap.user_id = p.user_id
+    where p.user_id = ${userId}
+  `;
+  const row = rows[0];
+  if (!row) throw new Error("Admins only.");
+  if (row.is_owner) return;
+  if (row.perm_status !== "active") throw new Error("Secondary admin access is suspended.");
+  if (!row.perms || row.perms[perm] !== true) {
+    throw new Error(`Missing required admin permission: ${perm}`);
+  }
 }
 
 type ProfileRow = {
@@ -221,6 +254,7 @@ type ProfileRow = {
   avatar_data: string | null;
   role: "user" | "admin";
   status: "active" | "suspended";
+  is_owner: boolean;
 };
 
 export const getMe = createServerFn({ method: "GET" })
@@ -237,11 +271,28 @@ export const getMe = createServerFn({ method: "GET" })
       select "email" as email, "emailVerified" as email_verified, "createdAt" as registered_at, "name" as name
       from "user" where "id" = ${context.userId}
     `;
-    const person = people[0];
+    let person = people[0];
+    if (!person && context.userId === "dev-user") {
+      await sql`
+        insert into "user" ("id", "name", "email", "emailVerified", "createdAt", "updatedAt")
+        values (${context.userId}, 'Auric Player', 'player@auric.local', true, now(), now())
+        on conflict ("id") do nothing
+      `;
+      const again = await sql<{
+        email: string;
+        email_verified: boolean;
+        registered_at: unknown;
+        name: string;
+      }>`
+        select "email" as email, "emailVerified" as email_verified, "createdAt" as registered_at, "name" as name
+        from "user" where "id" = ${context.userId}
+      `;
+      person = again[0];
+    }
     if (!person) throw new Error("Account not found.");
     const settings = await loadSettings(sql);
     let profiles = await sql<ProfileRow>`
-      select display_name, avatar_data, role, status from profiles where user_id = ${context.userId}
+      select display_name, avatar_data, role, status, coalesce(is_owner, false) as is_owner from profiles where user_id = ${context.userId}
     `;
     if (!profiles[0]) {
       const existing = await sql<{ n: number }>`select count(*)::int as n from profiles`;
@@ -258,7 +309,7 @@ export const getMe = createServerFn({ method: "GET" })
           and not exists (select 1 from profiles where role = 'admin' and user_id <> ${context.userId})
       `;
       profiles = await sql<ProfileRow>`
-        select display_name, avatar_data, role, status from profiles where user_id = ${context.userId}
+        select display_name, avatar_data, role, status, coalesce(is_owner, false) as is_owner from profiles where user_id = ${context.userId}
       `;
     }
     // Existing sole admin → promote to Owner (covers installs before is_owner existed)
@@ -271,6 +322,9 @@ export const getMe = createServerFn({ method: "GET" })
         and not exists (
           select 1 from profiles where is_owner = true and user_id <> ${context.userId}
         )
+    `;
+    profiles = await sql<ProfileRow>`
+      select display_name, avatar_data, role, status, coalesce(is_owner, false) as is_owner from profiles where user_id = ${context.userId}
     `;
     const profile = profiles[0];
     if (!profile) throw new Error("Could not open your profile.");
@@ -293,6 +347,24 @@ export const getMe = createServerFn({ method: "GET" })
         (select count(*) from notifications where user_id = ${context.userId} and read = false) as unread
     `;
     const c = counts[0];
+    const isOwner = Boolean(profile.is_owner) && profile.role === "admin";
+    let permissions: Record<string, boolean> | null = null;
+    let isSecondaryAdmin = false;
+    if (profile.role === "admin" && !isOwner) {
+      const apRows = await sql<{ permissions: Record<string, boolean> | null; status: string }>`
+        select permissions, status from admin_permissions where user_id = ${context.userId}
+      `;
+      const ap = apRows[0];
+      isSecondaryAdmin = Boolean(ap && ap.status === "active");
+      permissions = isSecondaryAdmin ? (ap?.permissions ?? {}) : {};
+      // If suspended secondary admin, treat as non-admin for client
+      if (ap && ap.status !== "active") {
+        // keep role admin but no permissions — UI will deny
+        permissions = {};
+        isSecondaryAdmin = false;
+      }
+    }
+
     return {
       blocked: null,
       userId: context.userId,
@@ -303,6 +375,9 @@ export const getMe = createServerFn({ method: "GET" })
       avatar: profile.avatar_data,
       role: profile.role,
       status: profile.status,
+      isOwner,
+      permissions,
+      isSecondaryAdmin,
       wallet: {
         availableCents: Number(wallet?.available_cents ?? 0),
         pendingCents: Number(wallet?.pending_cents ?? 0),
@@ -602,7 +677,7 @@ export const adminListTasks = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .handler(async ({ context }) => {
     const sql = await getSql();
-    await requireAdmin(sql, context.userId);
+    await requireAdminPerm(sql, context.userId, "work_tasks");
     const rows = await sql<TaskRow & { image_data: string | null; created_at: string }>`
       select t.id, t.category, t.title, t.description, t.instructions, t.reward_cents,
         t.contact_number, t.external_link, (t.image_data is not null) as has_image, t.image_data,
@@ -647,7 +722,7 @@ export const adminSaveTask = createServerFn({ method: "POST" })
   })
   .handler(async ({ context, data }) => {
     const sql = await getSql();
-    await requireAdmin(sql, context.userId);
+    await requireAdminPerm(sql, context.userId, "work_tasks");
     if (data.imageMode === "replace" && !data.imageData) throw new Error("Choose an image.");
     if (data.id) {
       const existing = await sql<{ id: string }>`select id from tasks where id = ${data.id}`;
@@ -674,7 +749,7 @@ export const adminDeleteTask = createServerFn({ method: "POST" })
   .validator((id: unknown) => text(id, 1, 80, "Task"))
   .handler(async ({ context, data: id }) => {
     const sql = await getSql();
-    await requireAdmin(sql, context.userId);
+    await requireAdminPerm(sql, context.userId, "work_tasks");
     const subs = await sql<{ n: number }>`select count(*)::int as n from submissions where task_id = ${id}`;
     if (Number(subs[0]?.n ?? 0) > 0) {
       await sql`update tasks set active = false, updated_at = now() where id = ${id}`;
@@ -694,7 +769,7 @@ export const adminListSubmissions = createServerFn({ method: "GET" })
   })
   .handler(async ({ context, data }) => {
     const sql = await getSql();
-    await requireAdmin(sql, context.userId);
+    await requireAdminPerm(sql, context.userId, "work_tasks");
     const rows = await sql.query<{
       id: string; taskId: string; taskTitle: string; category: string; userId: string; userName: string; email: string;
       rewardCents: number; status: string; proofNote: string | null; proofUrl: string | null; has_image: boolean;
@@ -727,7 +802,7 @@ export const adminProof = createServerFn({ method: "GET" })
   .validator((id: unknown) => text(id, 1, 80, "Submission"))
   .handler(async ({ context, data: id }) => {
     const sql = await getSql();
-    await requireAdmin(sql, context.userId);
+    await requireAdminPerm(sql, context.userId, "work_tasks");
     const rows = await sql<{ proof_image: string | null }>`select proof_image from submissions where id = ${id}`;
     return { image: rows[0]?.proof_image ?? null };
   });
@@ -742,7 +817,7 @@ export const adminReview = createServerFn({ method: "POST" })
   })
   .handler(async ({ context, data }) => {
     const sql = await getSql();
-    await requireAdmin(sql, context.userId);
+    await requireAdminPerm(sql, context.userId, "work_tasks");
     const rows = await sql<{ result: string }>`select review_submission(${data.id}, ${context.userId}, ${data.decision}, ${data.reason}) as result`;
     const code = rows[0]?.result ?? "error";
     if (code !== "ok") throw new Error(REVIEW_MSG[code] ?? "Could not review.");
@@ -754,7 +829,7 @@ export const adminListWithdrawals = createServerFn({ method: "GET" })
   .validator((query: unknown) => (typeof query === "string" ? query.trim().slice(0, 80) : ""))
   .handler(async ({ context, data: query }) => {
     const sql = await getSql();
-    await requireAdmin(sql, context.userId);
+    await requireAdminPerm(sql, context.userId, "withdraw");
     const rows = await sql.query<{
       id: string; user_id: string; user_name: string; email: string; amount_cents: number; method: string;
       upi_id: string | null; account_holder: string | null; bank_name: string | null; account_number: string | null;
@@ -787,7 +862,7 @@ export const adminActWithdrawal = createServerFn({ method: "POST" })
   })
   .handler(async ({ context, data }) => {
     const sql = await getSql();
-    await requireAdmin(sql, context.userId);
+    await requireAdminPerm(sql, context.userId, "withdraw");
     const rows = await sql<{ result: string }>`select act_withdrawal(${data.id}, ${context.userId}, ${data.action}, ${data.note}, ${data.utr}) as result`;
     const code = rows[0]?.result ?? "error";
     if (code !== "ok") throw new Error(ACT_MSG[code] ?? "Could not update withdrawal.");
@@ -805,6 +880,19 @@ export const adminSearchUsers = createServerFn({ method: "GET" })
   .handler(async ({ context, data: query }): Promise<AdminUser[]> => {
     const sql = await getSql();
     await requireAdmin(sql, context.userId);
+    // Owner always; secondary needs bonus or transactions permission to look up players
+    const gate = await sql<{ is_owner: boolean; perms: Record<string, boolean> | null; perm_status: string | null }>`
+      select p.is_owner, ap.permissions as perms, ap.status as perm_status
+      from profiles p
+      left join admin_permissions ap on ap.user_id = p.user_id
+      where p.user_id = ${context.userId}
+    `;
+    const g = gate[0];
+    if (!g?.is_owner) {
+      if (g?.perm_status !== "active") throw new Error("Secondary admin access is suspended.");
+      const ok = Boolean(g.perms && (g.perms.bonus === true || g.perms.transactions === true || g.perms.withdraw === true || g.perms.deposit === true));
+      if (!ok) throw new Error("Missing required admin permission: bonus");
+    }
     const rows = await sql.query<{
       user_id: string; name: string; email: string; email_verified: boolean; role: string; status: string;
       registered_at: string; available_cents: number; earned_cents: number;
@@ -832,6 +920,8 @@ export const adminUserDetail = createServerFn({ method: "GET" })
   .handler(async ({ context, data: userId }) => {
     const sql = await getSql();
     await requireAdmin(sql, context.userId);
+    const _ownerRows = await sql<{ is_owner: boolean }>`select coalesce(is_owner,false) as is_owner from profiles where user_id = ${context.userId}`;
+    if (!_ownerRows[0]?.is_owner) throw new Error("Only the Main Admin (Owner) can perform this action.");
     const found = await sql<{
       user_id: string; name: string; email: string; email_verified: boolean; role: string; status: string;
       registered_at: string; available_cents: number; earned_cents: number;
@@ -901,6 +991,8 @@ export const adminSetUser = createServerFn({ method: "POST" })
   .handler(async ({ context, data }) => {
     const sql = await getSql();
     await requireAdmin(sql, context.userId);
+    const _ownerRows = await sql<{ is_owner: boolean }>`select coalesce(is_owner,false) as is_owner from profiles where user_id = ${context.userId}`;
+    if (!_ownerRows[0]?.is_owner) throw new Error("Only the Main Admin (Owner) can perform this action.");
     if (data.userId === context.userId && (data.role === "user" || data.status === "suspended")) {
       throw new Error("You cannot suspend yourself or remove your own admin role.");
     }
@@ -944,6 +1036,8 @@ export const adminSetPassword = createServerFn({ method: "POST" })
   .handler(async ({ context, data }) => {
     const sql = await getSql();
     await requireAdmin(sql, context.userId);
+    const _ownerRows = await sql<{ is_owner: boolean }>`select coalesce(is_owner,false) as is_owner from profiles where user_id = ${context.userId}`;
+    if (!_ownerRows[0]?.is_owner) throw new Error("Only the Main Admin (Owner) can perform this action.");
     const { hashPassword } = await import("better-auth/crypto");
     const hash = await hashPassword(data.password);
     const updated = await sql<{ id: string }>`
@@ -965,7 +1059,7 @@ export const adminLedger = createServerFn({ method: "GET" })
   .validator((query: unknown) => (typeof query === "string" ? query.trim().slice(0, 80) : ""))
   .handler(async ({ context, data: query }) => {
     const sql = await getSql();
-    await requireAdmin(sql, context.userId);
+    await requireAdminPerm(sql, context.userId, "transactions");
     const rows = await sql.query<{
       id: string; public_id: string | null; source: string | null; user_id: string; name: string; email: string; kind: string; amount_cents: number; note: string | null; ref_type: string | null; created_at: string;
     }>(
@@ -1019,6 +1113,8 @@ export const adminSaveSettings = createServerFn({ method: "POST" })
   .handler(async ({ context, data }) => {
     const sql = await getSql();
     await requireAdmin(sql, context.userId);
+    const _ownerRows = await sql<{ is_owner: boolean }>`select coalesce(is_owner,false) as is_owner from profiles where user_id = ${context.userId}`;
+    if (!_ownerRows[0]?.is_owner) throw new Error("Only the Main Admin (Owner) can perform this action.");
     await sql`
       update platform_settings set
         site_name = ${data.siteName},

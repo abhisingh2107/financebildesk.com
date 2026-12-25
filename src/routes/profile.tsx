@@ -27,7 +27,7 @@ function ProfilePage() {
   const [clearAvatar, setClearAvatar] = useState(false);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
-  const play = useQuery({ queryKey: ["play", desk.userId], queryFn: () => getPlayState() });
+  const play = useQuery({ queryKey: ["play", desk.userId], queryFn: () => getPlayState(), enabled: !(Boolean(desk.isSecondaryAdmin) || (desk.role === "admin" && !desk.isOwner)) });
   const [uid, setUid] = useState("");
   const [ign, setIgn] = useState("");
   const [busy, setBusy] = useState(false);
@@ -73,15 +73,27 @@ function ProfilePage() {
     }
   }
 
+  const isSecondary = Boolean(desk.isSecondaryAdmin) || (desk.role === "admin" && !desk.isOwner);
+  const isOwner = Boolean(desk.isOwner);
+
   return (
     <div>
-      <PageHead kicker="Profile" title={desk.name} lede="Your id, earnings, and sign-in details." />
+      <PageHead
+        kicker={isSecondary ? "Secondary Admin" : isOwner ? "Owner" : "Profile"}
+        title={desk.name}
+        lede={isSecondary ? "Apna naam, email aur password yahan manage karo. Doosre users yahan nahi dikhte." : "Your id, earnings, and sign-in details."}
+      />
       <div className="grid gap-4 lg:grid-cols-[16rem_1fr]">
         <section className="rounded-3xl border border-line bg-card p-5 text-center">
           {shown ? <img src={shown} alt="" className="mx-auto h-28 w-28 rounded-full object-cover" /> : <div className="mx-auto grid h-28 w-28 place-items-center rounded-full bg-paper font-display text-4xl">{desk.name.slice(0, 1).toUpperCase()}</div>}
           <p className="mt-4 font-display text-2xl">{desk.name}</p>
           <p className="text-sm text-muted">{desk.email}</p>
           <p className="mt-2 text-xs text-muted">{desk.emailVerified ? "Email verified" : "Email not verified"}</p>
+          {isSecondary ? (
+            <p className="mt-3 inline-flex rounded-full bg-copper/10 px-3 py-1 text-[10px] font-semibold tracking-wide text-copper uppercase">Secondary Admin</p>
+          ) : isOwner ? (
+            <p className="mt-3 inline-flex rounded-full bg-ink px-3 py-1 text-[10px] font-semibold tracking-wide text-paper uppercase">Main Admin · Owner</p>
+          ) : null}
         </section>
         <section className="rounded-3xl border border-line bg-card p-5">
           <dl className="grid gap-3 text-sm sm:grid-cols-2">
@@ -91,8 +103,17 @@ function ProfilePage() {
               <button type="button" className="mt-1 text-xs text-copper" onClick={() => { void navigator.clipboard.writeText(desk.userId); toast.success("User ID copied"); }}>Copy</button>
             </div>
             <div><dt className="text-muted">Registered</dt><dd className="mt-1 font-medium">{formatWhen(desk.registeredAt)}</dd></div>
-            <div><dt className="text-muted">Completed tasks</dt><dd className="mt-1 font-display text-2xl tabular-nums">{desk.approvedCount}</dd></div>
-            <div><dt className="text-muted">Total earnings</dt><dd className="mt-1 font-display text-2xl tabular-nums">{inr(desk.wallet.earnedCents)}</dd></div>
+            {!isSecondary ? (
+              <>
+                <div><dt className="text-muted">Completed tasks</dt><dd className="mt-1 font-display text-2xl tabular-nums">{desk.approvedCount}</dd></div>
+                <div><dt className="text-muted">Total earnings</dt><dd className="mt-1 font-display text-2xl tabular-nums">{inr(desk.wallet.earnedCents)}</dd></div>
+              </>
+            ) : (
+              <div className="sm:col-span-2">
+                <dt className="text-muted">Role</dt>
+                <dd className="mt-1 text-sm">Secondary Admin — sirf Owner-di hui permissions ke saath desk tools.</dd>
+              </div>
+            )}
           </dl>
           <div className="mt-5"><UserButton /></div>
         </section>
@@ -112,7 +133,8 @@ function ProfilePage() {
           <Button type="button" variant="quiet" onClick={() => { setClearAvatar(true); setAvatar(null); }}>Remove picture</Button>
         </div>
       </form>
-      <form className="mt-6 space-y-4 rounded-3xl border border-line bg-card p-5" onSubmit={(event) => {
+{!isSecondary ? (
+      <>      <form className="mt-6 space-y-4 rounded-3xl border border-line bg-card p-5" onSubmit={(event) => {
         event.preventDefault();
         setBusy(true);
         void saveBgmi({ data: { uid, ign } })
@@ -129,6 +151,8 @@ function ProfilePage() {
         <Field label="In-game name"><TextInput value={ign} onChange={(e) => setIgn(e.target.value)} required /></Field>
         <Button type="submit" disabled={busy}>Save BGMI profile</Button>
       </form>
+      </>
+      ) : null}
       <form className="mt-6 space-y-4 rounded-3xl border border-line bg-card p-5" onSubmit={savePassword}>
         <h2 className="font-display text-2xl">Change password</h2>
         <p className="text-sm text-muted">Works for email accounts. Google and X sign-in do not use a password here.</p>
@@ -136,6 +160,8 @@ function ProfilePage() {
         <Field label="New password"><TextInput type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} required minLength={8} /></Field>
         <Button type="submit" disabled={busy}>Change password</Button>
       </form>
+      {!isSecondary ? (
+      <>
       <h2 className="mt-10 font-display text-2xl">Recent transactions</h2>
       <div className="mt-3 space-y-2">
         {activity.data?.ledger.slice(0, 8).map((row) => (
@@ -156,6 +182,8 @@ function ProfilePage() {
         ))}
         {activity.data?.withdrawals.length === 0 ? <p className="text-sm text-muted">No withdrawals yet.</p> : null}
       </div>
+      </>
+      ) : null}
     </div>
   );
 }

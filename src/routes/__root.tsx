@@ -13,7 +13,7 @@ export const Route = createRootRoute({
       { name: "viewport", content: "width=device-width, initial-scale=1" },
       { name: "admolo-verification", content: "PACX8J1AWZQFMTN1MJVCPRKYME5QEY1P" },
       { title: "Auric" },
-      { name: "description", content: "Auric — checked work, BGMI tournaments, and one wallet." },
+      { name: "description", content: "Auric — Play with Champ, BGMI tournaments, live TDM, and one wallet." },
       { name: "theme-color", content: "#17202b" },
     ],
     links: [

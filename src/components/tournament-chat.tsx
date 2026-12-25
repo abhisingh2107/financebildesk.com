@@ -38,7 +38,7 @@ export function TournamentChat() {
     <section className="mt-8 rounded-3xl border border-line bg-card p-4">
       <div className="flex items-center justify-between gap-2">
         <h2 className="font-display text-2xl">Tournament chat</h2>
-        <p className="text-xs text-muted">Last messages</p>
+        <p className="text-xs text-muted">Last 15 messages</p>
       </div>
       <div className="mt-3 max-h-72 space-y-2 overflow-y-auto rounded-2xl bg-paper p-3">
         {chat.isLoading ? <p className="text-sm text-muted">Loading…</p> : null}

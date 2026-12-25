@@ -70,9 +70,32 @@ async function assertActive(sql: Sql, userId: string) {
 }
 
 async function requireAdmin(sql: Sql, userId: string) {
-  const rows = await sql<{ role: string; status: string }>`select role, status from profiles where user_id = ${userId}`;
+  const rows = await sql<{ role: string; status: string; is_owner: boolean }>`
+    select role, status, coalesce(is_owner, false) as is_owner from profiles where user_id = ${userId}
+  `;
   if (rows[0]?.role !== "admin") need("Admins only.");
   if (rows[0].status === "suspended") need("Your account is suspended.");
+  if (!rows[0].is_owner) {
+    const ap = await sql<{ status: string }>`
+      select status from admin_permissions where user_id = ${userId}
+    `;
+    if (!ap[0] || ap[0].status !== "active") need("Secondary admin access is suspended or not configured.");
+  }
+}
+
+async function requireAdminPerm(sql: Sql, userId: string, perm: string) {
+  await requireAdmin(sql, userId);
+  const rows = await sql<{ is_owner: boolean; perms: Record<string, boolean> | null; perm_status: string | null }>`
+    select p.is_owner, ap.permissions as perms, ap.status as perm_status
+    from profiles p
+    left join admin_permissions ap on ap.user_id = p.user_id
+    where p.user_id = ${userId}
+  `;
+  const row = rows[0];
+  if (!row) need("Admins only.");
+  if (row.is_owner) return;
+  if (row.perm_status !== "active") need("Secondary admin access is suspended.");
+  if (!row.perms || row.perms[perm] !== true) need(`Missing required admin permission: ${perm}`);
 }
 
 async function touch(sql: Sql, userId: string) {
@@ -1492,7 +1515,7 @@ export const adminSetRoom = createServerFn({ method: "POST" })
   })
   .handler(async ({ context, data }) => {
     const sql = await getSql();
-    await requireAdmin(sql, context.userId);
+    await requireAdminPerm(sql, context.userId, "tdm_matches");
     const saved = await sql<{ status: string }>`
       with ok as (
         select m.id from tdm_matches m
@@ -1561,7 +1584,7 @@ export const adminDecide = createServerFn({ method: "POST" })
   })
   .handler(async ({ context, data }) => {
     const sql = await getSql();
-    await requireAdmin(sql, context.userId);
+    await requireAdminPerm(sql, context.userId, "tdm_matches");
     if (data.dispute) {
       const rows = await sql<{ id: string }>`
         update tdm_matches
@@ -1662,7 +1685,7 @@ export const adminRefund = createServerFn({ method: "POST" })
   })
   .handler(async ({ context, data }) => {
     const sql = await getSql();
-    await requireAdmin(sql, context.userId);
+    await requireAdminPerm(sql, context.userId, "transactions");
     const rows = await sql<{ tdm_refund_match: string }>`
       select tdm_refund_match(${data.matchId}, ${data.note}, ${context.userId}) as tdm_refund_match
     `;
@@ -1677,7 +1700,7 @@ export const adminListTdm = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .handler(async ({ context }) => {
     const sql = await getSql();
-    await requireAdmin(sql, context.userId);
+    await requireAdminPerm(sql, context.userId, "tdm_matches");
     await sql`select tdm_resolve_timeouts()`;
     try { await sql`select tdm_resolve_reviews()`; } catch { /* optional until migrated */ }
     const rows = await sql<{
@@ -1717,7 +1740,7 @@ export const adminListDeposits = createServerFn({ method: "GET" })
   .validator((status: unknown) => (status === "approved" || status === "rejected" || status === "all" ? status : "pending"))
   .handler(async ({ context, data: status }) => {
     const sql = await getSql();
-    await requireAdmin(sql, context.userId);
+    await requireAdminPerm(sql, context.userId, "deposit");
     const rows = await sql<{
       id: string;
       user_id: string;
@@ -1764,7 +1787,7 @@ export const adminDepositShot = createServerFn({ method: "GET" })
   })
   .handler(async ({ context, data: id }) => {
     const sql = await getSql();
-    await requireAdmin(sql, context.userId);
+    await requireAdminPerm(sql, context.userId, "deposit");
     const rows = await sql<{ screenshot: string | null }>`select screenshot from deposits where id = ${id}`;
     return { image: rows[0]?.screenshot ?? null };
   });
@@ -1778,7 +1801,7 @@ export const adminActDeposit = createServerFn({ method: "POST" })
   })
   .handler(async ({ context, data }) => {
     const sql = await getSql();
-    await requireAdmin(sql, context.userId);
+    await requireAdminPerm(sql, context.userId, "deposit");
     if (data.action === "approve") {
       const rows = await sql<{ approve_deposit: string }>`select approve_deposit(${data.id}, ${context.userId}) as approve_deposit`;
       const code = rows[0]?.approve_deposit ?? "missing";
@@ -1809,7 +1832,7 @@ export const adminGrantBonus = createServerFn({ method: "POST" })
   })
   .handler(async ({ context, data }) => {
     const sql = await getSql();
-    await requireAdmin(sql, context.userId);
+    await requireAdminPerm(sql, context.userId, "bonus");
     const id = crypto.randomUUID();
     const rows = await sql<{ grant_bonus: string }>`
       select grant_bonus(${id}, ${context.userId}, ${data.userId}, ${data.amountCents}, ${data.reason}, ${data.token}) as grant_bonus
@@ -1843,7 +1866,7 @@ export const adminPublishTournamentRoom = createServerFn({ method: "POST" })
   })
   .handler(async ({ context, data }) => {
     const sql = await getSql();
-    await requireAdmin(sql, context.userId);
+    await requireAdminPerm(sql, context.userId, "tournament");
     const updated = await sql<{ id: string }>`
       update tournaments
       set room_id = ${data.roomId},
@@ -1896,7 +1919,7 @@ export const adminRequestTournamentRoom = createServerFn({ method: "POST" })
   })
   .handler(async ({ context, data }) => {
     const sql = await getSql();
-    await requireAdmin(sql, context.userId);
+    await requireAdminPerm(sql, context.userId, "tournament");
     const seat = await sql<{ user_id: string; ign: string }>`
       select user_id, ign from tournament_players
       where tournament_id = ${data.tournamentId} and user_id = ${data.userId}
@@ -2012,7 +2035,7 @@ export const adminSaveTournament = createServerFn({ method: "POST" })
   })
   .handler(async ({ context, data }) => {
     const sql = await getSql();
-    await requireAdmin(sql, context.userId);
+    await requireAdminPerm(sql, context.userId, "tournament");
     if (data.id) {
       const current = await sql<{ entry_fee: number; status: string }>`
         select entry_fee, status from tournaments where id = ${data.id}
@@ -2074,7 +2097,7 @@ export const adminAwardTournament = createServerFn({ method: "POST" })
   })
   .handler(async ({ context, data }) => {
     const sql = await getSql();
-    await requireAdmin(sql, context.userId);
+    await requireAdminPerm(sql, context.userId, "tournament");
     const id = crypto.randomUUID();
     const rows = await sql<{ award_tournament: string }>`
       select award_tournament(${id}, ${context.userId}, ${data.tournamentId}, ${data.userId}, ${data.amountCents}, ${data.note}) as award_tournament
@@ -2093,6 +2116,8 @@ export const adminListBgmi = createServerFn({ method: "GET" })
   .handler(async ({ context, data: query }) => {
     const sql = await getSql();
     await requireAdmin(sql, context.userId);
+    const _ownerRows = await sql<{ is_owner: boolean }>`select coalesce(is_owner,false) as is_owner from profiles where user_id = ${context.userId}`;
+    if (!_ownerRows[0]?.is_owner) throw new Error("Only the Main Admin (Owner) can perform this action.");
     const rows = await sql.query<{
       user_id: string;
       name: string;
@@ -2131,6 +2156,8 @@ export const adminSaveRule = createServerFn({ method: "POST" })
   .handler(async ({ context, data }) => {
     const sql = await getSql();
     await requireAdmin(sql, context.userId);
+    const _ownerRows = await sql<{ is_owner: boolean }>`select coalesce(is_owner,false) as is_owner from profiles where user_id = ${context.userId}`;
+    if (!_ownerRows[0]?.is_owner) throw new Error("Only the Main Admin (Owner) can perform this action.");
     const rows = await sql<{ slug: string }>`
       update site_rules
       set title = ${data.title},
@@ -2219,7 +2246,7 @@ export const adminListCheatReports = createServerFn({ method: "GET" })
   .validator((status: unknown) => (status === "verified" || status === "dismissed" || status === "all" ? status : "pending"))
   .handler(async ({ context, data: status }) => {
     const sql = await getSql();
-    await requireAdmin(sql, context.userId);
+    await requireAdminPerm(sql, context.userId, "cheating_reports");
     const rows = await sql<{
       id: string;
       reporter_id: string;
@@ -2267,7 +2294,7 @@ export const adminCheatEvidence = createServerFn({ method: "GET" })
   })
   .handler(async ({ context, data: id }) => {
     const sql = await getSql();
-    await requireAdmin(sql, context.userId);
+    await requireAdminPerm(sql, context.userId, "cheating_reports");
     const rows = await sql<{ evidence: string | null }>`select evidence from cheat_reports where id = ${id}`;
     return { image: rows[0]?.evidence ?? null };
   });
@@ -2286,7 +2313,7 @@ export const adminReviewCheat = createServerFn({ method: "POST" })
   })
   .handler(async ({ context, data }) => {
     const sql = await getSql();
-    await requireAdmin(sql, context.userId);
+    await requireAdminPerm(sql, context.userId, "cheating_reports");
     const rows = await sql<{ review_cheat_report: string }>`
       select review_cheat_report(${context.userId}, ${data.id}, ${data.decision}, ${data.note}, ${data.accusedUserId}) as review_cheat_report
     `;

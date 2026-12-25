@@ -1,19 +1,16 @@
 import type { Sql } from "@/lib/db";
 
+/** Permissions Owner can grant to Secondary Admins (exactly these 9). */
 export const ADMIN_PERMISSIONS = [
-  "dashboard",
-  "users",
-  "deposit",
   "withdraw",
+  "deposit",
+  "bonus",
   "tournament",
   "tdm_matches",
-  "disputes",
   "cheating_reports",
-  "warnings",
-  "wallet",
+  "transactions",
+  "work_tasks",
   "notifications",
-  "reports",
-  "settings",
 ] as const;
 
 export type AdminPermission = (typeof ADMIN_PERMISSIONS)[number];
