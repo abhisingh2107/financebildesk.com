@@ -167,15 +167,9 @@ function DeskFrame({ children, admin }: { children: ReactNode; admin: boolean })
     }
   }
 
-  // Secondary admins stay in admin area, but may open their own profile.
-  // TDM match pages are also allowed when they have tdm_matches permission so they can review disputes, set rooms, decide winners, and refund.
-  const hasTdmPerm = Boolean(desk.isOwner) || Boolean(desk.permissions && desk.permissions.tdm_matches === true);
+  // Secondary admins stay in admin area, but may open their own profile
   const allowedStaffPaths = ["/profile"];
-  const onTdmStaffRoute = hasTdmPerm && (path === "/tdm" || path.startsWith("/tdm/"));
-  const onPlayerRoute =
-    !path.startsWith("/admin") &&
-    !allowedStaffPaths.some((p) => path === p || path.startsWith(p + "/")) &&
-    !onTdmStaffRoute;
+  const onPlayerRoute = !path.startsWith("/admin") && !allowedStaffPaths.some((p) => path === p || path.startsWith(p + "/"));
   const blockPlayer = staffOnly && onPlayerRoute && !admin;
 
   return (

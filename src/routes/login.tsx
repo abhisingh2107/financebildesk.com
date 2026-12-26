@@ -16,16 +16,10 @@ function LoginPage() {
   const navigate = useNavigate();
   const [mounted, setMounted] = useState(false);
   const { user, isPending } = useCurrentUserState();
-  const initialMode: Mode =
-    typeof window !== "undefined" &&
-    (window.location.search.includes("mode=up") || window.location.hash.includes("signup"))
-      ? "up"
-      : "in";
-  const [mode, setMode] = useState<Mode>(initialMode);
+  const [mode, setMode] = useState<Mode>("in");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [acceptPrivacy, setAcceptPrivacy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   useEffect(() => setMounted(true), []);
@@ -51,10 +45,6 @@ function LoginPage() {
         return;
       }
       if (mode === "up") {
-        if (!acceptPrivacy) {
-          setNote("Please accept the Privacy Policy to create an account.");
-          return;
-        }
         const result = await authClient.signUp.email({ email, password, name, callbackURL: "/" });
         if (result.error) {
           setNote(result.error.message ?? "Could not create the account.");
@@ -203,30 +193,12 @@ function LoginPage() {
                 />
               </Field>
             ) : null}
-            {mode === "up" ? (
-              <label className="flex items-start gap-3 rounded-2xl border border-line bg-white px-3 py-3 text-sm text-ink">
-                <input
-                  type="checkbox"
-                  className="mt-1 size-4 accent-[#0b1f3a]"
-                  checked={acceptPrivacy}
-                  onChange={(e) => setAcceptPrivacy(e.target.checked)}
-                  required
-                />
-                <span>
-                  I accept the{" "}
-                  <Link to="/rules" className="font-medium text-[#0b1f3a] underline underline-offset-2">
-                    Privacy Policy
-                  </Link>{" "}
-                  and agree to play fair — no cheats, no shared accounts.
-                </span>
-              </label>
-            ) : null}
             {note ? (
               <p className="rounded-2xl bg-amber-50 px-3 py-2 text-sm text-amber-900">{note}</p>
             ) : null}
             <Button
               type="submit"
-              disabled={busy || (mode === "up" && !acceptPrivacy)}
+              disabled={busy}
               className="w-full !min-h-12 !rounded-full !bg-yellow-400 !text-[#0b1f3a] !font-semibold hover:!brightness-95"
             >
               {busy
