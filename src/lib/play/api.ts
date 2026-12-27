@@ -1274,26 +1274,15 @@ export const getWalletView = createServerFn({ method: "GET" })
       from bonuses where user_id = ${context.userId}
       order by created_at desc limit 30
     `;
-    try {
-      await sql`alter table platform_settings add column if not exists deposit_qr text`;
-    } catch { /* ignore */ }
-    const pay = await sql<{ deposit_upi: string; deposit_payee: string; deposit_qr: string | null }>`
-      select deposit_upi, deposit_payee, coalesce(deposit_qr, '') as deposit_qr from platform_settings where id = 1
+    const pay = await sql<{ deposit_upi: string; deposit_payee: string }>`
+      select deposit_upi, deposit_payee from platform_settings where id = 1
     `;
-    const approvedDep = await sql<{ total: number }>`
-      select coalesce(sum(amount_cents), 0)::int as total
-      from deposits where user_id = ${context.userId} and status = 'approved'
-    `;
-    const approvedDepositCents = Number(approvedDep[0]?.total ?? 0);
     return {
       tournamentCents: Number(sums[0]?.tournament ?? 0),
       depositCents: Number(sums[0]?.deposits ?? 0),
       bonusCents: Number(sums[0]?.bonuses ?? 0),
       depositUpi: pay[0]?.deposit_upi ?? "",
       depositPayee: pay[0]?.deposit_payee ?? "Auric",
-      depositQr: pay[0]?.deposit_qr ?? "",
-      canWithdraw: approvedDepositCents >= 10000,
-      approvedDepositCents,
       ledger: ledger.map((row) => ({
         id: row.public_id || row.id,
         kind: row.kind,
