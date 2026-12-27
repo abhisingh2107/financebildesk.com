@@ -16,7 +16,8 @@ import { Bar, BarChart, ResponsiveContainer, XAxis, YAxis } from "recharts";
 import { useDesk } from "@/components/shell";
 import { PageHead } from "@/components/ui";
 import { adminOverview } from "@/lib/earn/api";
-import { inr } from "@/lib/earn/format";
+import { formatWhenTime, inr } from "@/lib/earn/format";
+import { listAdminAudit } from "@/lib/play/api";
 
 export const Route = createFileRoute("/admin/")({ component: AdminHome });
 
@@ -114,6 +115,12 @@ function AdminHome() {
     refetchInterval: 12000,
     enabled: isOwner || isSecondary,
   });
+  const myAudit = useQuery({
+    queryKey: ["admin-audit", "me", desk.userId],
+    queryFn: () => listAdminAudit({ data: {} }),
+    enabled: isSecondary,
+    refetchInterval: 20000,
+  });
   const data = overview.data;
 
   const granted = PERM_CARDS.filter((card) => {
@@ -179,34 +186,28 @@ function AdminHome() {
           </div>
         )}
 
-        {data && (desk.permissions?.withdraw || desk.permissions?.deposit || desk.permissions?.transactions) ? (
-          <div className="grid gap-3 sm:grid-cols-3">
-            {desk.permissions?.withdraw ? (
-              <Tile label="Open withdrawals" value={String(data.pendingWithdrawals)} />
+        <section className="rounded-3xl border border-line bg-card p-5">
+          <h2 className="font-display text-2xl">My action history</h2>
+          <p className="mt-1 text-sm text-muted">
+            Only what you approved, edited, refunded, or decided. Other admins’ actions are hidden.
+          </p>
+          <div className="mt-3 space-y-2">
+            {myAudit.isLoading ? <p className="text-sm text-muted">Loading…</p> : null}
+            {!myAudit.isLoading && !myAudit.data?.length ? (
+              <p className="text-sm text-muted">No actions yet. After you review or edit, they appear here.</p>
             ) : null}
-            {desk.permissions?.work_tasks ? (
-              <Tile label="Pending approvals" value={String(data.pendingApprovals)} />
-            ) : null}
-            {desk.permissions?.transactions || desk.permissions?.withdraw ? (
-              <Tile label="Total paid out" value={inr(data.paidCents)} />
-            ) : null}
+            {myAudit.data?.map((row) => (
+              <article key={row.id} className="rounded-2xl border border-line bg-paper px-4 py-3">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <p className="font-medium capitalize">{row.action.replaceAll("_", " ")}</p>
+                  <p className="text-xs text-muted">{formatWhenTime(row.createdAt)}</p>
+                </div>
+                <p className="mt-1 text-sm text-muted">{row.detail}</p>
+                {row.targetId ? <p className="mt-1 text-xs text-muted">Target: {row.targetId}</p> : null}
+              </article>
+            ))}
           </div>
-        ) : null}
-
-        {desk.permissions?.work_tasks && data?.byCategory?.length ? (
-          <div className="rounded-3xl border border-line bg-card p-5">
-            <h2 className="font-display text-2xl">Tasks by category</h2>
-            <div className="mt-4 h-48">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={data.byCategory}>
-                  <XAxis dataKey="category" tick={{ fill: "var(--color-muted)", fontSize: 12 }} axisLine={false} tickLine={false} />
-                  <YAxis allowDecimals={false} tick={{ fill: "var(--color-muted)", fontSize: 12 }} axisLine={false} tickLine={false} width={28} />
-                  <Bar dataKey="count" fill="var(--color-copper)" radius={8} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
-        ) : null}
+        </section>
       </div>
     );
   }
