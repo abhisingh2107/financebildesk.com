@@ -1346,11 +1346,12 @@ export const getHistory = createServerFn({ method: "GET" })
       at: string;
       winner_user_id: string | null;
       winner_payout: number | null;
-      fee_amount: number | null;
+      entry_fee: number | null;
+      settled: boolean;
     }>`
       select m.id, m.code, m.status,
              to_char(m.updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as at,
-             m.winner_user_id, m.winner_payout, m.fee_amount
+             m.winner_user_id, m.winner_payout, m.entry_fee, m.settled
       from tdm_players p join tdm_matches m on m.id = p.match_id
       where p.user_id = ${context.userId}
       order by m.updated_at desc limit 30
@@ -1373,16 +1374,22 @@ export const getHistory = createServerFn({ method: "GET" })
     return {
       tasks,
       matches: matches.map((row) => {
+        const status = String(row.status || "").toUpperCase();
         const won = row.winner_user_id === context.userId;
         const decided = Boolean(row.winner_user_id);
+        let result: string | null = null;
+        if (decided) result = won ? "win" : "loss";
+        else if (status === "CANCELLED" || (row.settled && !row.winner_user_id)) result = "refund";
+        else if (status === "DISPUTED") result = "disputed";
+        else if (status === "COMPLETED" && row.settled) result = "loss"; // settled without self as winner
         return {
           id: row.id,
           code: row.code,
           status: row.status,
           at: row.at,
-          result: !decided ? null : won ? "win" : "loss",
+          result,
           rewardCents: won ? Number(row.winner_payout ?? 0) : 0,
-          entryCents: Number(row.fee_amount ?? 0),
+          entryCents: Number(row.entry_fee ?? 0),
         };
       }),
       cups: cups.map((row) => ({
