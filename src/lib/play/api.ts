@@ -1750,6 +1750,59 @@ export const adminListTdm = createServerFn({ method: "GET" })
     }));
   });
 
+/**
+ * Admin action history from admin_audit.
+ * - Secondary admin: only their own rows (what they approved / edited / decided).
+ * - Owner: own rows by default, or pass adminId to inspect one secondary admin.
+ */
+export const listAdminAudit = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .validator((input: unknown) => {
+    if (input == null || input === "") return { adminId: null as string | null };
+    if (typeof input === "string") return { adminId: input.trim().slice(0, 80) || null };
+    if (isRecord(input) && typeof input.adminId === "string") {
+      return { adminId: input.adminId.trim().slice(0, 80) || null };
+    }
+    return { adminId: null as string | null };
+  })
+  .handler(async ({ context, data }) => {
+    const sql = await getSql();
+    await requireAdmin(sql, context.userId);
+    const me = await sql<{ is_owner: boolean }>`
+      select coalesce(is_owner, false) as is_owner from profiles where user_id = ${context.userId}
+    `;
+    const isOwner = Boolean(me[0]?.is_owner);
+    // Secondary can never query another admin's history
+    const filterId = isOwner && data.adminId ? data.adminId : context.userId;
+
+    const rows = await sql<{
+      id: string;
+      admin_id: string;
+      admin_name: string | null;
+      action: string;
+      target_id: string | null;
+      detail: string;
+      created_at: string;
+    }>`
+      select a.id, a.admin_id, p.display_name as admin_name, a.action, a.target_id, a.detail,
+             to_char(a.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as created_at
+      from admin_audit a
+      left join profiles p on p.user_id = a.admin_id
+      where a.admin_id = ${filterId}
+      order by a.created_at desc
+      limit 80
+    `;
+    return rows.map((row) => ({
+      id: row.id,
+      adminId: row.admin_id,
+      adminName: row.admin_name,
+      action: row.action,
+      targetId: row.target_id,
+      detail: row.detail,
+      createdAt: row.created_at,
+    }));
+  });
+
 export const adminListDeposits = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .validator((status: unknown) => (status === "approved" || status === "rejected" || status === "all" ? status : "pending"))
