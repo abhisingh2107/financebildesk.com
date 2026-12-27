@@ -43,6 +43,7 @@ function DepositsAdmin() {
             </div>
             <p className="text-sm text-muted">{row.email}</p>
             <p className="text-sm">UTR {row.utr}</p>
+            {row.paidUpi ? <p className="text-sm">Paid to {row.paidUpi}</p> : null}
             <p className="text-xs text-muted capitalize">{row.status} · {formatWhenTime(row.createdAt)}{row.publicId ? ` · ${row.publicId}` : ""}</p>
             {row.rejectionReason ? <p className="mt-1 text-sm">{row.rejectionReason}</p> : null}
             {row.hasShot ? (

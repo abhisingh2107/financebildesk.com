@@ -16,6 +16,34 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
+function asStringList(value: unknown, max = 5): string[] {
+  let raw = value;
+  if (typeof raw === "string") {
+    try {
+      raw = JSON.parse(raw) as unknown;
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    out.push(trimmed);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+async function ensureDepositSlotColumns(sql: Sql) {
+  await sql`alter table platform_settings add column if not exists deposit_qr text`;
+  await sql`alter table platform_settings add column if not exists deposit_upis jsonb not null default '[]'::jsonb`;
+  await sql`alter table platform_settings add column if not exists deposit_qrs jsonb not null default '[]'::jsonb`;
+  await sql`alter table deposits add column if not exists paid_upi text`;
+}
+
 function need(message: string): never {
   throw new Error(message);
 }
@@ -683,12 +711,12 @@ export type MatchView = {
     uid: string;
     hasRoomCard: boolean | null;
     roomJoinedAt: string | null;
-    claim: "win" | "not_win" | null;
+    claim: "win" | "not_win" | "draw" | null;
     screenshotAt: string | null;
     slideOk: boolean;
   }[];
   room: { roomId: string; password: string } | null;
-  shots: { userId: string; submittedAt: string; claim: "win" | "not_win"; image: string | null }[];
+  shots: { userId: string; submittedAt: string; claim: "win" | "not_win" | "draw"; image: string | null }[];
   results: { decision: string; reason: string; at: string }[];
 };
 
@@ -757,7 +785,7 @@ export const getMatch = createServerFn({ method: "POST" })
       slot: number;
       has_room_card: boolean | null;
       room_joined_at: unknown;
-      result_claim: "win" | "not_win" | null;
+      result_claim: "win" | "not_win" | "draw" | null;
       ign: string | null;
       bgmi_uid: string | null;
       submitted_at: unknown;
@@ -776,7 +804,7 @@ export const getMatch = createServerFn({ method: "POST" })
     const rooms = await sql<{ room_id: string; room_password: string }>`
       select room_id, room_password from tdm_rooms where match_id = ${match.id}
     `;
-    const shots = await sql<{ user_id: string; image_data: string; claim: "win" | "not_win"; submitted_at: unknown }>`
+    const shots = await sql<{ user_id: string; image_data: string; claim: "win" | "not_win" | "draw"; submitted_at: unknown }>`
       select user_id, image_data, claim, submitted_at from tdm_screenshots
       where match_id = ${match.id}
       order by submitted_at asc, id asc
@@ -834,61 +862,79 @@ export const submitResult = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((input: unknown) => {
     if (!isRecord(input) || typeof input.matchId !== "string") need("Match missing.");
-    if (input.claim !== "win" && input.claim !== "not_win") need("Mark Win or Not win.");
-    return { matchId: input.matchId, claim: input.claim, image: cleanShot(input.image) };
+    if (input.claim !== "win" && input.claim !== "not_win" && input.claim !== "draw") {
+      need("Mark Win, Not win, or Draw.");
+    }
+    const claim = input.claim as "win" | "not_win" | "draw";
+    // Screenshot mandatory only for WIN. Draw / Not win can submit without proof.
+    let image: string | null = null;
+    if (claim === "win") {
+      image = cleanShot(input.image);
+    } else if (typeof input.image === "string" && input.image.length >= 40) {
+      try {
+        image = cleanShot(input.image);
+      } catch {
+        image = null;
+      }
+    }
+    return { matchId: input.matchId, claim, image };
   })
   .handler(async ({ context, data }) => {
     const sql = await getSql();
     await sql`select tdm_resolve_timeouts()`;
     try { await sql`select tdm_resolve_reviews()`; } catch { /* optional until migrated */ }
-    const shotId = crypto.randomUUID();
-    const saved = await sql<{ status: string }>`
-      with ins as (
-        insert into tdm_screenshots (id, match_id, user_id, image_data, claim)
-        select ${shotId}, ${data.matchId}, ${context.userId}, ${data.image}, ${data.claim}
-        where exists (
-          select 1 from tdm_matches m
-          join tdm_players p on p.match_id = m.id and p.user_id = ${context.userId}
-          where m.id = ${data.matchId}
-            and m.settled = false
-            and m.status in ('IN_PROGRESS', 'WAITING_FOR_SCREENSHOT')
-            and m.both_joined_at is not null
-            and m.both_joined_at + interval '3 minutes' <= now()
-            and (
-              m.status = 'IN_PROGRESS'
-              or m.screenshot_deadline is null
-              or m.screenshot_deadline > now()
-              or (select count(*) from tdm_screenshots s where s.match_id = m.id) = 0
-            )
-            and not exists (
-              select 1 from tdm_screenshots s where s.match_id = m.id and s.user_id = ${context.userId}
-            )
-        )
-        returning match_id
-      ),
-      claim as (
-        update tdm_players set result_claim = ${data.claim}
-        where match_id = ${data.matchId} and user_id = ${context.userId} and exists (select 1 from ins)
-        returning user_id
-      ),
-      counts as (
-        select (select count(*)::int from tdm_screenshots where match_id = ${data.matchId})
-             + (select count(*)::int from ins) as n
-      ),
-      upd as (
-        update tdm_matches m
-        set status = case when (select n from counts) >= 2 then 'WAITING_FOR_SCREENSHOT' else 'WAITING_FOR_SCREENSHOT' end,
-            first_screenshot_at = coalesce(m.first_screenshot_at, now()),
-            screenshot_deadline = coalesce(m.screenshot_deadline, now() + interval '5 minutes'),
-            updated_at = now()
-        where m.id = ${data.matchId} and exists (select 1 from ins)
-        returning status
-      )
-      select status from upd
+
+    try {
+      await sql`alter table tdm_players drop constraint if exists tdm_players_claim_chk`;
+      await sql`alter table tdm_players add constraint tdm_players_claim_chk check (result_claim is null or result_claim in ('win', 'not_win', 'draw'))`;
+      await sql`alter table tdm_screenshots drop constraint if exists tdm_shots_claim_chk`;
+      await sql`alter table tdm_screenshots add constraint tdm_shots_claim_chk check (claim in ('win', 'not_win', 'draw'))`;
+    } catch { /* ignore */ }
+
+    const eligible = await sql<{ ok: boolean }>`
+      select exists (
+        select 1 from tdm_matches m
+        join tdm_players p on p.match_id = m.id and p.user_id = ${context.userId}
+        where m.id = ${data.matchId}
+          and m.settled = false
+          and m.status in ('IN_PROGRESS', 'WAITING_FOR_SCREENSHOT')
+          and m.both_joined_at is not null
+          and m.both_joined_at + interval '3 minutes' <= now()
+          and (
+            m.status = 'IN_PROGRESS'
+            or m.screenshot_deadline is null
+            or m.screenshot_deadline > now()
+            or (select count(*) from tdm_players tp where tp.match_id = m.id and tp.result_claim is not null) = 0
+          )
+          and p.result_claim is null
+      ) as ok
     `;
-    if (!saved[0]) need("Result window is closed, or you already submitted.");
-    // When both players have submitted, start auto-review or staff review by SLOT (P1/P2)
-    const bySlot = await sql<{ user_id: string; slot: number; claim: "win" | "not_win" }>`
+    if (!eligible[0]?.ok) need("Result window is closed, or you already submitted.");
+
+    const PLACEHOLDER =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    const imageData = data.image ?? PLACEHOLDER;
+    const shotId = crypto.randomUUID();
+
+    await sql`
+      insert into tdm_screenshots (id, match_id, user_id, image_data, claim)
+      values (${shotId}, ${data.matchId}, ${context.userId}, ${imageData}, ${data.claim})
+      on conflict (match_id, user_id) do nothing
+    `;
+    await sql`
+      update tdm_players set result_claim = ${data.claim}
+      where match_id = ${data.matchId} and user_id = ${context.userId} and result_claim is null
+    `;
+    await sql`
+      update tdm_matches m
+      set status = 'WAITING_FOR_SCREENSHOT',
+          first_screenshot_at = coalesce(m.first_screenshot_at, now()),
+          screenshot_deadline = coalesce(m.screenshot_deadline, now() + interval '5 minutes'),
+          updated_at = now()
+      where m.id = ${data.matchId} and m.settled = false
+    `;
+
+    const bySlot = await sql<{ user_id: string; slot: number; claim: string }>`
       select p.user_id, p.slot, p.result_claim as claim
       from tdm_players p
       where p.match_id = ${data.matchId} and p.result_claim is not null
@@ -899,8 +945,11 @@ export const submitResult = createServerFn({ method: "POST" })
       const p2 = bySlot.find((p) => p.slot === 2);
       if (p1 && p2) {
         const bothWin = p1.claim === "win" && p2.claim === "win";
-        if (bothWin) {
-          // Case 3: both WIN → staff review only (warning issued to loser after admin decides)
+        const drawVsWin =
+          (p1.claim === "draw" && p2.claim === "win") ||
+          (p1.claim === "win" && p2.claim === "draw");
+
+        if (bothWin || drawVsWin) {
           await sql`
             update tdm_matches
             set status = 'UNDER_ADMIN_REVIEW',
@@ -916,8 +965,10 @@ export const submitResult = createServerFn({ method: "POST" })
               values (
                 ${nid},
                 ${pl.user_id},
-                'Both players claimed WIN',
-                'Both players have claimed WIN. Your match is under Staff verification. Admin will declare the winner.'
+                ${bothWin ? "Both players claimed WIN" : "Result needs staff review"},
+                ${bothWin
+                  ? "Both players have claimed WIN. Your match is under Staff verification. Admin will declare the winner."
+                  : "Claims do not match (Draw vs Win). Staff will review and settle the match."}
               )
               on conflict (id) do nothing
             `;
@@ -926,11 +977,12 @@ export const submitResult = createServerFn({ method: "POST" })
             sql,
             data.matchId,
             "review",
-            `Both claimed WIN · needs staff`,
-            `Both players submitted WIN. Verify screenshots and name the winner.`,
+            bothWin ? `Both claimed WIN · needs staff` : `Draw vs Win · needs staff`,
+            bothWin
+              ? `Both players submitted WIN. Verify screenshots and name the winner.`
+              : `One player claimed Draw and the other Win. Review and settle.`,
           );
         } else {
-          // Cases 1, 2, 4 → 10-second REVIEW_IN_PROGRESS (server settles via tdm_resolve_reviews)
           await sql`
             update tdm_matches
             set status = 'REVIEW_IN_PROGRESS',
@@ -939,28 +991,12 @@ export const submitResult = createServerFn({ method: "POST" })
             where id = ${data.matchId} and settled = false
               and status in ('WAITING_FOR_SCREENSHOT', 'IN_PROGRESS', 'REVIEW_IN_PROGRESS', 'UNDER_ADMIN_REVIEW')
           `;
-          for (const pl of [p1, p2]) {
-            await sql`
-              insert into notifications (id, user_id, title, body)
-              values (
-                ${`review-start-${data.matchId}-${pl.user_id}`},
-                ${pl.user_id},
-                'Review in progress',
-                'Both results are in. Auto review runs for 10 seconds.'
-              )
-              on conflict (id) do nothing
-            `;
-          }
-          try {
-            await sql`select tdm_resolve_reviews()`;
-          } catch {
-            /* function may not exist until migration */
-          }
         }
       }
     }
+
     const latest = await sql<{ status: string }>`select status from tdm_matches where id = ${data.matchId}`;
-    const status = latest[0]?.status ?? saved[0].status;
+    const status = latest[0]?.status ?? "WAITING_FOR_SCREENSHOT";
     await sql`
       update tdm_matches m
       set assigned_admin_id = coalesce(m.assigned_admin_id, (
@@ -985,14 +1021,13 @@ export const submitResult = createServerFn({ method: "POST" })
     const code = codes[0]?.code ?? "";
     const owner = assigned[0]?.display_name ? ` Assigned to ${assigned[0].display_name}.` : "";
     if (status === "UNDER_ADMIN_REVIEW") {
-      // Only both-WIN goes here after the by-slot logic above
-      await alertStaff(sql, data.matchId, "review", `Both claimed WIN · ${code}`, `${line}. Both players submitted WIN. Verify screenshots and name the winner.${owner}`);
+      await alertStaff(sql, data.matchId, "review", `Staff review · ${code}`, `${line}. Staff verification needed.${owner}`);
     } else if (status === "WAITING_FOR_SCREENSHOT") {
-      await alertStaff(sql, data.matchId, "screenshot", `First screenshot · ${code}`, `${line}. The other player has 5 minutes.${owner}`);
+      await alertStaff(sql, data.matchId, "screenshot", `First result · ${code}`, `${line}. The other player has 5 minutes.${owner}`);
     }
-    // REVIEW_IN_PROGRESS: auto path — no staff alert
     return { ok: true as const };
   });
+
 
 export const listTournaments = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
@@ -1267,15 +1302,44 @@ export const getWalletView = createServerFn({ method: "GET" })
       from bonuses where user_id = ${context.userId}
       order by created_at desc limit 30
     `;
-    const pay = await sql<{ deposit_upi: string; deposit_payee: string }>`
-      select deposit_upi, deposit_payee from platform_settings where id = 1
+    try {
+      await ensureDepositSlotColumns(sql);
+    } catch {
+      /* columns already present */
+    }
+    const pay = await sql<{
+      deposit_upi: string;
+      deposit_payee: string;
+      deposit_qr: string | null;
+      deposit_upis: unknown;
+      deposit_qrs: unknown;
+    }>`
+      select deposit_upi, deposit_payee, coalesce(deposit_qr, '') as deposit_qr,
+             coalesce(deposit_upis, '[]'::jsonb) as deposit_upis,
+             coalesce(deposit_qrs, '[]'::jsonb) as deposit_qrs
+      from platform_settings where id = 1
     `;
+    const upiList = asStringList(pay[0]?.deposit_upis);
+    const qrList = asStringList(pay[0]?.deposit_qrs);
+    const depositUpis = upiList.length > 0 ? upiList : pay[0]?.deposit_upi ? [pay[0].deposit_upi] : [];
+    const legacyQr = pay[0]?.deposit_qr ?? "";
+    const depositQrs = qrList.length > 0 ? qrList : legacyQr ? [legacyQr] : [];
+    const approvedDep = await sql<{ total: number }>`
+      select coalesce(sum(amount_cents), 0)::int as total
+      from deposits where user_id = ${context.userId} and status = 'approved'
+    `;
+    const approvedDepositCents = Number(approvedDep[0]?.total ?? 0);
     return {
       tournamentCents: Number(sums[0]?.tournament ?? 0),
       depositCents: Number(sums[0]?.deposits ?? 0),
       bonusCents: Number(sums[0]?.bonuses ?? 0),
-      depositUpi: pay[0]?.deposit_upi ?? "",
+      depositUpi: depositUpis[0] ?? "",
       depositPayee: pay[0]?.deposit_payee ?? "Auric",
+      depositQr: depositQrs[0] ?? "",
+      depositUpis,
+      depositQrs,
+      canWithdraw: approvedDepositCents >= 10000,
+      approvedDepositCents,
       ledger: ledger.map((row) => ({
         id: row.public_id || row.id,
         kind: row.kind,
@@ -1308,18 +1372,26 @@ export const submitDeposit = createServerFn({ method: "POST" })
     if (!isRecord(input)) need("Invalid deposit.");
     const utr = String(input.utr ?? "").trim();
     if (!/^[A-Za-z0-9]{6,30}$/.test(utr)) need("UTR should be 6–30 letters or numbers.");
-    return { amountCents: rupeesToPaise(input.amount, "amount"), utr, image: cleanShot(input.image) };
+    const paidUpi = typeof input.paidUpi === "string" ? input.paidUpi.trim().slice(0, 80) : "";
+    return { amountCents: rupeesToPaise(input.amount, "amount"), utr, image: cleanShot(input.image), paidUpi };
   })
   .handler(async ({ context, data }) => {
     const sql = await getSql();
     await assertActive(sql, context.userId);
     const maint = await sql<{ maintenance_mode: boolean }>`select maintenance_mode from platform_settings where id = 1`;
     if (maint[0]?.maintenance_mode) need("Deposits are paused during maintenance.");
+    await ensureDepositSlotColumns(sql);
+    const known = await sql<{ deposit_upis: unknown; deposit_upi: string }>`
+      select coalesce(deposit_upis, '[]'::jsonb) as deposit_upis, deposit_upi from platform_settings where id = 1
+    `;
+    const allowed = asStringList(known[0]?.deposit_upis);
+    if (known[0]?.deposit_upi && !allowed.includes(known[0].deposit_upi)) allowed.push(known[0].deposit_upi);
+    const paidUpi = data.paidUpi && allowed.includes(data.paidUpi) ? data.paidUpi : null;
     const id = crypto.randomUUID();
     try {
       await sql`
-        insert into deposits (id, user_id, amount_cents, utr, screenshot, status)
-        values (${id}, ${context.userId}, ${data.amountCents}, ${data.utr}, ${data.image}, 'pending')
+        insert into deposits (id, user_id, amount_cents, utr, screenshot, status, paid_upi)
+        values (${id}, ${context.userId}, ${data.amountCents}, ${data.utr}, ${data.image}, 'pending', ${paidUpi})
       `;
     } catch (error) {
       const code = typeof error === "object" && error && "code" in error ? String((error as { code: unknown }).code) : "";
@@ -1741,6 +1813,7 @@ export const adminListDeposits = createServerFn({ method: "GET" })
   .handler(async ({ context, data: status }) => {
     const sql = await getSql();
     await requireAdminPerm(sql, context.userId, "deposit");
+    await ensureDepositSlotColumns(sql);
     const rows = await sql<{
       id: string;
       user_id: string;
@@ -1752,10 +1825,11 @@ export const adminListDeposits = createServerFn({ method: "GET" })
       has_shot: boolean;
       public_id: string | null;
       rejection_reason: string | null;
+      paid_upi: string | null;
       created_at: string;
     }>`
       select d.id, d.user_id, p.display_name as name, u."email" as email, d.amount_cents, d.utr, d.status,
-             (d.screenshot is not null) as has_shot, d.public_id, d.rejection_reason,
+             (d.screenshot is not null) as has_shot, d.public_id, d.rejection_reason, d.paid_upi,
              to_char(d.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as created_at
       from deposits d
       join profiles p on p.user_id = d.user_id
@@ -1775,6 +1849,7 @@ export const adminListDeposits = createServerFn({ method: "GET" })
       hasShot: Boolean(row.has_shot),
       publicId: row.public_id,
       rejectionReason: row.rejection_reason,
+      paidUpi: row.paid_upi,
       createdAt: row.created_at,
     }));
   });
@@ -2478,4 +2553,54 @@ export const postMatchChat = createServerFn({ method: "POST" })
       need("Match chat is not ready yet. Run database migrations (0010).");
     }
     return { ok: true as const, id };
+  });
+
+export const listAdminAudit = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .validator((input: unknown) => {
+    const adminId =
+      input && typeof input === "object" && "adminId" in input
+        ? String((input as { adminId?: unknown }).adminId ?? "").trim().slice(0, 80)
+        : "";
+    return { adminId };
+  })
+  .handler(async ({ context, data }) => {
+    const sql = await getSql();
+    const me = await sql<{ is_owner: boolean; role: string; status: string }>`
+      select coalesce(is_owner, false) as is_owner, role, status
+      from profiles where user_id = ${context.userId}
+    `;
+    const who = me[0];
+    if (!who || who.role !== "admin" || who.status !== "active") need("Admins only.");
+    const target = data.adminId || context.userId;
+    if (target !== context.userId && !who.is_owner) need("Only the owner can open another admin's history.");
+    const rows = await sql<{
+      id: string;
+      action: string;
+      target_id: string | null;
+      detail: string;
+      created_at: string;
+    }>`
+      select id, action, target_id, detail, created_at from (
+        select id, action, target_id, detail,
+          to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as created_at
+        from admin_audit
+        where admin_id = ${target}
+        union all
+        select id, action, target_id,
+          coalesce(details->>'reason', details->>'detail', target_type) as detail,
+          to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as created_at
+        from admin_audit_logs
+        where actor_id = ${target}
+      ) events
+      order by created_at desc
+      limit 80
+    `;
+    return rows.map((row) => ({
+      id: row.id,
+      action: row.action,
+      targetId: row.target_id,
+      detail: row.detail || row.action,
+      createdAt: row.created_at,
+    }));
   });

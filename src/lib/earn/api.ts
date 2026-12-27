@@ -18,6 +18,12 @@ export type Settings = {
   paymentMethods: MethodId[];
   depositUpi: string;
   depositPayee: string;
+  /** Owner-uploaded deposit QR image (data URL) or empty. First slot, kept for older screens. */
+  depositQr: string;
+  /** Up to 5 UPI IDs. Deposit Refresh walks this list. */
+  depositUpis: string[];
+  /** Up to 5 QR images. Deposit Refresh walks this list. */
+  depositQrs: string[];
   supportTelegram: string;
 };
 
@@ -98,6 +104,7 @@ const WITHDRAW_MSG: Record<string, string> = {
   method_disabled: "That payment method is turned off.",
   upi_required: "Enter a UPI ID.",
   bank_required: "Enter the account holder, account number, and IFSC.",
+  deposit_required: "Deposit at least ₹100 once (approved) before you can withdraw. Bonus balance alone cannot be withdrawn first.",
   duplicate: "You already have a withdrawal in progress.",
   insufficient: "Your available balance does not cover that amount.",
 };
@@ -135,6 +142,29 @@ function asArray(value: unknown): unknown[] {
   return [];
 }
 
+function stringList(value: unknown, max: number, maxLen: number): string[] {
+  const out: string[] = [];
+  for (const item of asArray(value)) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed || trimmed.length > maxLen) continue;
+    out.push(trimmed);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+function qrList(value: unknown): string[] {
+  return stringList(value, 5, 450000).filter((item) => item.startsWith("data:image/") || /^https?:\/\//.test(item));
+}
+
+export async function ensureDepositSlotColumns(sql: Sql) {
+  await sql`alter table platform_settings add column if not exists deposit_qr text`;
+  await sql`alter table platform_settings add column if not exists deposit_upis jsonb not null default '[]'::jsonb`;
+  await sql`alter table platform_settings add column if not exists deposit_qrs jsonb not null default '[]'::jsonb`;
+  await sql`alter table deposits add column if not exists paid_upi text`;
+}
+
 function readSettings(row: {
   site_name: string;
   min_withdraw_cents: number;
@@ -145,8 +175,16 @@ function readSettings(row: {
   payment_methods: unknown;
   deposit_upi: string;
   deposit_payee: string;
+  deposit_qr?: string | null;
+  deposit_upis?: unknown;
+  deposit_qrs?: unknown;
   support_telegram: string;
 }): Settings {
+  const fromList = stringList(row.deposit_upis, 5, 80);
+  const depositUpis = fromList.length > 0 ? fromList : row.deposit_upi?.trim() ? [row.deposit_upi.trim()] : [];
+  const fromQr = qrList(row.deposit_qrs);
+  const legacyQr = typeof row.deposit_qr === "string" ? row.deposit_qr : "";
+  const depositQrs = fromQr.length > 0 ? fromQr : legacyQr ? [legacyQr] : [];
   return {
     siteName: row.site_name,
     minWithdrawCents: Number(row.min_withdraw_cents),
@@ -155,13 +193,21 @@ function readSettings(row: {
     maintenanceMode: Boolean(row.maintenance_mode),
     categories: asArray(row.categories).filter((c): c is CategoryId => CATS.includes(c as CategoryId)),
     paymentMethods: asArray(row.payment_methods).filter((m): m is MethodId => METHODS.includes(m as MethodId)),
-    depositUpi: row.deposit_upi,
+    depositUpi: depositUpis[0] ?? "",
     depositPayee: row.deposit_payee,
+    depositQr: depositQrs[0] ?? "",
+    depositUpis,
+    depositQrs,
     supportTelegram: row.support_telegram,
   };
 }
 
 async function loadSettings(sql: Sql): Promise<Settings> {
+  try {
+    await ensureDepositSlotColumns(sql);
+  } catch {
+    /* preview DB may already be migrating */
+  }
   const rows = await sql<{
     site_name: string;
     min_withdraw_cents: number;
@@ -172,8 +218,11 @@ async function loadSettings(sql: Sql): Promise<Settings> {
     payment_methods: unknown;
     deposit_upi: string;
     deposit_payee: string;
+    deposit_qr: string | null;
+    deposit_upis: unknown;
+    deposit_qrs: unknown;
     support_telegram: string;
-  }>`select site_name, min_withdraw_cents, max_withdraw_cents, registration_open, maintenance_mode, categories, payment_methods, deposit_upi, deposit_payee, support_telegram from platform_settings where id = 1`;
+  }>`select site_name, min_withdraw_cents, max_withdraw_cents, registration_open, maintenance_mode, categories, payment_methods, deposit_upi, deposit_payee, coalesce(deposit_qr, '') as deposit_qr, coalesce(deposit_upis, '[]'::jsonb) as deposit_upis, coalesce(deposit_qrs, '[]'::jsonb) as deposit_qrs, support_telegram from platform_settings where id = 1`;
   if (!rows[0]) throw new Error("Platform settings are missing.");
   return readSettings(rows[0]);
 }
@@ -524,7 +573,7 @@ export const listActivity = createServerFn({ method: "GET" })
     }>`
       select id, amount_cents, method, upi_id, account_holder, bank_name, account_number, ifsc, status, note, utr,
         to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as created_at
-      from withdrawals where user_id = ${context.userId} order by created_at desc limit 30
+      from withdrawals where user_id = ${context.userId} order by created_at desc limit 10
     `;
     return {
       ledger: ledger.map((row) => ({ id: row.id, kind: row.kind, amountCents: Number(row.amount_cents), note: row.note, createdAt: row.created_at })),
@@ -535,6 +584,8 @@ export const listActivity = createServerFn({ method: "GET" })
       })),
     };
   });
+
+const MIN_DEPOSIT_BEFORE_WITHDRAW_CENTS = 10000;
 
 export const requestWithdrawal = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
@@ -559,6 +610,13 @@ export const requestWithdrawal = createServerFn({ method: "POST" })
     await assertActive(sql, context.userId);
     if (data.method === "upi" && data.upiId && !/^[\w.-]{2,}@[\w.-]{2,}$/.test(data.upiId)) throw new Error("That UPI ID does not look right.");
     if (data.method === "bank" && data.ifsc && !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(data.ifsc)) throw new Error("IFSC should look like HDFC0001234.");
+    const dep = await sql<{ total: number }>`
+      select coalesce(sum(amount_cents), 0)::int as total
+      from deposits where user_id = ${context.userId} and status = 'approved'
+    `;
+    if (Number(dep[0]?.total ?? 0) < MIN_DEPOSIT_BEFORE_WITHDRAW_CENTS) {
+      throw new Error(WITHDRAW_MSG.deposit_required);
+    }
     const id = crypto.randomUUID();
     const rows = await sql<{ result: string }>`
       select request_withdrawal(${id}, ${context.userId}, ${data.amountCents}, ${data.method}, ${data.upiId}, ${data.accountHolder}, ${data.bankName}, ${data.accountNumber}, ${data.ifsc}) as result
@@ -820,6 +878,16 @@ export const adminReview = createServerFn({ method: "POST" })
     const rows = await sql<{ result: string }>`select review_submission(${data.id}, ${context.userId}, ${data.decision}, ${data.reason}) as result`;
     const code = rows[0]?.result ?? "error";
     if (code !== "ok") throw new Error(REVIEW_MSG[code] ?? "Could not review.");
+    await sql`
+      insert into admin_audit (id, admin_id, action, target_id, detail)
+      values (
+        ${crypto.randomUUID()},
+        ${context.userId},
+        ${data.decision === "approved" ? "approve_submission" : "reject_submission"},
+        ${data.id},
+        ${data.reason || (data.decision === "approved" ? "Work task approved" : "Work task rejected")}
+      )
+    `;
     return { ok: true as const };
   });
 
@@ -865,6 +933,17 @@ export const adminActWithdrawal = createServerFn({ method: "POST" })
     const rows = await sql<{ result: string }>`select act_withdrawal(${data.id}, ${context.userId}, ${data.action}, ${data.note}, ${data.utr}) as result`;
     const code = rows[0]?.result ?? "error";
     if (code !== "ok") throw new Error(ACT_MSG[code] ?? "Could not update withdrawal.");
+    const detail = [data.action, data.note, data.utr ? `UTR ${data.utr}` : ""].filter(Boolean).join(" · ");
+    await sql`
+      insert into admin_audit (id, admin_id, action, target_id, detail)
+      values (
+        ${crypto.randomUUID()},
+        ${context.userId},
+        ${`withdrawal_${data.action}`},
+        ${data.id},
+        ${detail || data.action}
+      )
+    `;
     return { ok: true as const };
   });
 
@@ -1085,6 +1164,44 @@ export const adminLedger = createServerFn({ method: "GET" })
     }));
   });
 
+function parseDepositUpis(list: unknown, fallback: unknown): string[] {
+  const raw = Array.isArray(list) ? list : [];
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    if (trimmed.length < 3 || trimmed.length > 80) throw new Error("Each UPI ID must be 3–80 characters.");
+    out.push(trimmed);
+    if (out.length === 5) break;
+  }
+  if (out.length > 0) return out;
+  return [text(fallback ?? "auric@upi", 3, 80, "Deposit UPI")];
+}
+
+function oneQr(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("data:image/")) return trimmed.slice(0, 450000);
+  if (/^https?:\/\//.test(trimmed)) return trimmed.slice(0, 500);
+  throw new Error("QR image is invalid.");
+}
+
+function parseDepositQrs(list: unknown, fallback: unknown): string[] {
+  const raw = Array.isArray(list) ? list : [];
+  const out: string[] = [];
+  for (const item of raw) {
+    const qr = oneQr(item);
+    if (!qr) continue;
+    out.push(qr);
+    if (out.length === 5) break;
+  }
+  if (out.length > 0 || Array.isArray(list)) return out;
+  const single = oneQr(fallback);
+  return single ? [single] : [];
+}
+
 export const adminSaveSettings = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((input: unknown) => {
@@ -1104,8 +1221,9 @@ export const adminSaveSettings = createServerFn({ method: "POST" })
       maintenanceMode: input.maintenanceMode === true,
       categories,
       paymentMethods,
-      depositUpi: text(input.depositUpi ?? "auric@upi", 3, 80, "Deposit UPI"),
+      depositUpis: parseDepositUpis(input.depositUpis, input.depositUpi),
       depositPayee: text(input.depositPayee ?? "Auric", 2, 80, "Deposit name"),
+      depositQrs: parseDepositQrs(input.depositQrs, input.depositQr),
       supportTelegram: text(input.supportTelegram ?? "@Auric_Admin", 2, 40, "Telegram"),
     };
   })
@@ -1114,6 +1232,9 @@ export const adminSaveSettings = createServerFn({ method: "POST" })
     await requireAdmin(sql, context.userId);
     const _ownerRows = await sql<{ is_owner: boolean }>`select coalesce(is_owner,false) as is_owner from profiles where user_id = ${context.userId}`;
     if (!_ownerRows[0]?.is_owner) throw new Error("Only the Main Admin (Owner) can perform this action.");
+    await ensureDepositSlotColumns(sql);
+    const depositUpi = data.depositUpis[0] ?? "";
+    const depositQr = data.depositQrs[0] ?? "";
     await sql`
       update platform_settings set
         site_name = ${data.siteName},
@@ -1123,8 +1244,11 @@ export const adminSaveSettings = createServerFn({ method: "POST" })
         maintenance_mode = ${data.maintenanceMode},
         categories = ${JSON.stringify(data.categories)}::jsonb,
         payment_methods = ${JSON.stringify(data.paymentMethods)}::jsonb,
-        deposit_upi = ${data.depositUpi},
+        deposit_upi = ${depositUpi},
         deposit_payee = ${data.depositPayee},
+        deposit_qr = ${depositQr},
+        deposit_upis = ${JSON.stringify(data.depositUpis)}::jsonb,
+        deposit_qrs = ${JSON.stringify(data.depositQrs)}::jsonb,
         support_telegram = ${data.supportTelegram},
         updated_at = now()
       where id = 1

@@ -3,7 +3,8 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
 import { toast } from "sonner";
 import { Button, Field, TextInput } from "@/components/ui";
-import { errText } from "@/lib/earn/format";
+import { errText, formatWhenTime } from "@/lib/earn/format";
+import { listAdminAudit } from "@/lib/play/api";
 import {
   listSecondaryAdmins,
   removeSecondaryAdmin,
@@ -26,16 +27,27 @@ const PERMISSION_LABELS: { key: string; label: string }[] = [
   { key: "notifications", label: "9. Notification & Staff Alert" },
 ];
 
+function actionLabel(action: string) {
+  return action.replaceAll("_", " ");
+}
+
 function ManageAdminsPage() {
   const qc = useQueryClient();
   const [targetUserId, setTargetUserId] = useState("");
   const [perms, setPerms] = useState<Record<string, boolean>>({});
   const [status, setStatus] = useState<"active" | "suspended">("active");
   const [busy, setBusy] = useState(false);
+  const [historyAdminId, setHistoryAdminId] = useState<string | null>(null);
 
   const admins = useQuery({
     queryKey: ["admin-secondary-list"],
     queryFn: () => listSecondaryAdmins(),
+  });
+
+  const history = useQuery({
+    queryKey: ["admin-audit", historyAdminId],
+    queryFn: () => listAdminAudit({ data: { adminId: historyAdminId } }),
+    enabled: Boolean(historyAdminId),
   });
 
   async function saveAdmin() {
@@ -64,6 +76,7 @@ function ManageAdminsPage() {
     try {
       await removeSecondaryAdmin({ data: { targetUserId: userId } });
       toast.success("Secondary Admin removed.");
+      if (historyAdminId === userId) setHistoryAdminId(null);
       await qc.invalidateQueries({ queryKey: ["admin-secondary-list"] });
     } catch (e) {
       toast.error(errText(e));
@@ -78,7 +91,8 @@ function ManageAdminsPage() {
         <p className="text-xs tracking-[0.16em] text-copper uppercase">Owner Only</p>
         <h1 className="font-display text-3xl">Manage Admins</h1>
         <p className="mt-1 text-sm text-muted">
-          Promote existing users to Secondary Admin and assign individual ON/OFF permissions.
+          Promote existing users to Secondary Admin and assign individual ON/OFF permissions. Open an admin’s
+          profile history to see only what that admin approved, edited, or decided.
         </p>
       </div>
 
@@ -148,7 +162,16 @@ function ManageAdminsPage() {
                       .join(", ") || "None"}
                   </p>
                 </div>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    variant="quiet"
+                    onClick={() =>
+                      setHistoryAdminId((prev) => (prev === adm.userId ? null : adm.userId))
+                    }
+                  >
+                    {historyAdminId === adm.userId ? "Hide history" : "View history"}
+                  </Button>
                   <Button
                     type="button"
                     variant="quiet"
@@ -174,6 +197,32 @@ function ManageAdminsPage() {
           </div>
         )}
       </section>
+
+      {historyAdminId ? (
+        <section className="space-y-3 rounded-3xl border border-line bg-card p-5">
+          <h2 className="font-display text-xl">Admin action history</h2>
+          <p className="text-sm text-muted">
+            Only actions by this secondary admin (approvals, bonuses, TDM decisions, deposits, withdrawals). Not
+            the full site history.
+          </p>
+          {history.isLoading ? <p className="text-sm text-muted">Loading…</p> : null}
+          {!history.isLoading && !history.data?.length ? (
+            <p className="text-sm text-muted">No actions logged for this admin yet.</p>
+          ) : null}
+          <div className="space-y-2">
+            {history.data?.map((row) => (
+              <article key={row.id} className="rounded-2xl border border-line bg-paper px-4 py-3">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <p className="font-medium capitalize">{actionLabel(row.action)}</p>
+                  <p className="text-xs text-muted">{formatWhenTime(row.createdAt)}</p>
+                </div>
+                <p className="mt-1 text-sm text-muted">{row.detail}</p>
+                {row.targetId ? <p className="mt-1 text-xs text-muted">Target: {row.targetId}</p> : null}
+              </article>
+            ))}
+          </div>
+        </section>
+      ) : null}
     </div>
   );
 }

@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useRouterState } from "@tanstack/react-router";
 import {
   Banknote, Bell, CircleUser, Flag, House, Inbox, LayoutDashboard, ListChecks, Menu,
-  ScrollText, Settings, Shield, Swords, Trophy, Users, Wallet, X,
+  ScrollText, Settings, Shield, Smartphone, Swords, Trophy, Users, Wallet, X,
   type LucideIcon,
 } from "lucide-react";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
@@ -57,6 +57,7 @@ const adminNav: { href: string; label: string; icon: LucideIcon; perm?: string; 
   { href: "/admin/alerts", label: "Notifications", icon: Bell, perm: "notifications" },
   // Owner-only controls (not grantable to secondary)
   { href: "/admin/users", label: "Users", icon: Users, ownerOnly: true },
+  { href: "/admin/devices", label: "Same device", icon: Smartphone, ownerOnly: true },
   { href: "/admin/bgmi", label: "BGMI profiles", icon: Users, ownerOnly: true },
   { href: "/admin/warnings", label: "Warnings", icon: Flag, ownerOnly: true },
   { href: "/admin/rules", label: "Rules", icon: ScrollText, ownerOnly: true },
@@ -112,6 +113,28 @@ export function Shell({ children, admin = false }: { children: ReactNode; admin?
     refetchInterval: 12000,
   });
   useEffect(() => setMounted(true), []);
+  useEffect(() => {
+    if (!user?.id) return;
+    let cancel = false;
+    void (async () => {
+      try {
+        const stampKey = `auric.device.sent.${user.id}`;
+        const prev = Number(localStorage.getItem(stampKey) || "0");
+        if (Date.now() - prev < 30 * 60 * 1000) return;
+        const { collectDeviceSignal } = await import("@/lib/device/signal");
+        const { recordMyDevice } = await import("@/lib/device/api");
+        const signal = await collectDeviceSignal();
+        if (cancel) return;
+        await recordMyDevice({ data: signal });
+        localStorage.setItem(stampKey, String(Date.now()));
+      } catch {
+        /* detection must never block the desk */
+      }
+    })();
+    return () => {
+      cancel = true;
+    };
+  }, [user?.id]);
   if (!mounted || isPending || (user && me.isLoading)) return <BootScreen />;
   if (!user) return <RedirectToSignIn />;
   if (me.isError) {
@@ -167,9 +190,15 @@ function DeskFrame({ children, admin }: { children: ReactNode; admin: boolean })
     }
   }
 
-  // Secondary admins stay in admin area, but may open their own profile
+  // Secondary admins stay in admin area, but may open their own profile.
+  // TDM match pages are also allowed when they have tdm_matches permission so they can review disputes, set rooms, decide winners, and refund.
+  const hasTdmPerm = Boolean(desk.isOwner) || Boolean(desk.permissions && desk.permissions.tdm_matches === true);
   const allowedStaffPaths = ["/profile"];
-  const onPlayerRoute = !path.startsWith("/admin") && !allowedStaffPaths.some((p) => path === p || path.startsWith(p + "/"));
+  const onTdmStaffRoute = hasTdmPerm && (path === "/tdm" || path.startsWith("/tdm/"));
+  const onPlayerRoute =
+    !path.startsWith("/admin") &&
+    !allowedStaffPaths.some((p) => path === p || path.startsWith(p + "/")) &&
+    !onTdmStaffRoute;
   const blockPlayer = staffOnly && onPlayerRoute && !admin;
 
   return (

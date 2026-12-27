@@ -51,7 +51,7 @@ function MatchBody({ view, onChange }: { view: MatchView; onChange: () => void }
   const openRoom = ["WAITING_FOR_PLAYER", "WAITING_FOR_ROOM"].includes(view.status) && !view.settled;
   const [roomId, setRoomId] = useState("");
   const [password, setPassword] = useState("");
-  const [claim, setClaim] = useState<"win" | "not_win">("win");
+  const [claim, setClaim] = useState<"win" | "not_win" | "draw">("win");
   const [image, setImage] = useState<string | null>(null);
   const [cheatEvidence, setCheatEvidence] = useState<string | null>(null);
   const [cheatMessage, setCheatMessage] = useState("");
@@ -120,7 +120,11 @@ function MatchBody({ view, onChange }: { view: MatchView; onChange: () => void }
               </div>
               <div className="flex flex-wrap gap-2">
                 {player.roomJoinedAt ? <Badge tone="pine">Room joined</Badge> : null}
-                {player.claim ? <Badge>{player.claim === "win" ? "Claims win" : "Not win"}</Badge> : null}
+                {player.claim ? (
+                  <Badge>
+                    {player.claim === "win" ? "Claims win" : player.claim === "draw" ? "Draw" : "Not win"}
+                  </Badge>
+                ) : null}
                 {player.slideOk ? <Badge>Slide ok</Badge> : null}
               </div>
             </div>
@@ -232,27 +236,101 @@ function MatchBody({ view, onChange }: { view: MatchView; onChange: () => void }
             className="space-y-3 rounded-3xl border border-line bg-card p-5"
             onSubmit={(event: FormEvent) => {
               event.preventDefault();
-              if (!image) {
-                toast.error("Upload the result screenshot.");
+              const needsShot = claim === "win";
+              if (needsShot && !image) {
+                toast.error("Win claim needs a result screenshot. Tap Choose screenshot.");
                 return;
               }
-              void run(() => submitResult({ data: { matchId: view.id, claim, image } }), "Screenshot sent");
+              void run(
+                () => submitResult({ data: { matchId: view.id, claim, image: image ?? undefined } }),
+                claim === "win" ? "Screenshot sent" : "Result submitted",
+              );
             }}
           >
             <h2 className="font-display text-2xl">Result</h2>
-            {responseRemaining != null ? <p className="text-sm text-copper">Other player has {Math.ceil(responseRemaining / 1000)}s left to respond.</p> : <p className="text-sm text-muted">Your first submitted result starts the opponent’s 5-minute response window.</p>}
-            <div className="flex gap-2">
-              <button type="button" onClick={() => setClaim("win")} className={`min-h-11 rounded-full px-4 text-sm ${claim === "win" ? "bg-pine text-paper" : "border border-line"}`}>Win</button>
-              <button type="button" onClick={() => setClaim("not_win")} className={`min-h-11 rounded-full px-4 text-sm ${claim === "not_win" ? "bg-ink text-paper" : "border border-line"}`}>Not win</button>
+            {responseRemaining != null ? (
+              <p className="text-sm text-copper">Other player has {Math.ceil(responseRemaining / 1000)}s left to respond.</p>
+            ) : (
+              <p className="text-sm text-muted">Your first submitted result starts the opponent’s 5-minute response window.</p>
+            )}
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setClaim("win")}
+                className={`min-h-11 rounded-full px-4 text-sm ${claim === "win" ? "bg-pine text-paper" : "border border-line"}`}
+              >
+                Win
+              </button>
+              <button
+                type="button"
+                onClick={() => setClaim("not_win")}
+                className={`min-h-11 rounded-full px-4 text-sm ${claim === "not_win" ? "bg-ink text-paper" : "border border-line"}`}
+              >
+                Not win
+              </button>
+              <button
+                type="button"
+                onClick={() => setClaim("draw")}
+                className={`min-h-11 rounded-full px-4 text-sm ${claim === "draw" ? "bg-copper text-paper" : "border border-line"}`}
+              >
+                Draw
+              </button>
             </div>
-            <Field label="Screenshot">
-              <input type="file" accept="image/jpeg,image/png,image/webp" onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (!file) return;
-                void fileToImage(file).then(setImage).catch((error) => toast.error(errText(error)));
-              }} />
-            </Field>
-            <Button type="submit" disabled={busy}>Submit screenshot</Button>
+            {claim === "win" ? (
+              <div className="space-y-2 rounded-2xl border border-dashed border-copper/50 bg-paper p-4">
+                <p className="text-sm font-medium text-ink">Screenshot required for Win</p>
+                <p className="text-xs text-muted">Upload the end-screen / kill feed proof of your win.</p>
+                <label className="inline-flex min-h-12 cursor-pointer items-center justify-center gap-2 rounded-full bg-ink px-5 text-sm font-semibold text-paper">
+                  {image ? "Change screenshot" : "Choose screenshot"}
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    className="sr-only"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      void fileToImage(file)
+                        .then(setImage)
+                        .catch((error) => toast.error(errText(error)));
+                    }}
+                  />
+                </label>
+                {image ? (
+                  <img src={image} alt="Selected screenshot" className="mt-2 max-h-40 w-full rounded-xl object-contain bg-card" />
+                ) : (
+                  <p className="text-xs text-copper">No file selected yet.</p>
+                )}
+              </div>
+            ) : (
+              <p className="rounded-2xl bg-paper px-3 py-2 text-xs text-muted">
+                {claim === "draw"
+                  ? "Draw selected — screenshot is optional. You can submit without uploading."
+                  : "Not win selected — screenshot is optional. You can submit without uploading."}
+              </p>
+            )}
+            {claim !== "win" ? (
+              <div className="space-y-2">
+                <label className="inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-full border border-line bg-card px-4 text-sm font-medium">
+                  {image ? "Change screenshot (optional)" : "Choose screenshot (optional)"}
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    className="sr-only"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      void fileToImage(file)
+                        .then(setImage)
+                        .catch((error) => toast.error(errText(error)));
+                    }}
+                  />
+                </label>
+                {image ? <img src={image} alt="" className="max-h-32 w-full rounded-xl object-contain bg-paper" /> : null}
+              </div>
+            ) : null}
+            <Button type="submit" disabled={busy || (claim === "win" && !image)}>
+              {busy ? "Submitting…" : claim === "win" ? "Submit with screenshot" : "Submit result"}
+            </Button>
           </form>
 
           <form
@@ -274,11 +352,15 @@ function MatchBody({ view, onChange }: { view: MatchView; onChange: () => void }
               <textarea className="min-h-24 w-full rounded-2xl border border-line bg-paper p-3 text-sm" value={cheatMessage} onChange={(e) => setCheatMessage(e.target.value)} minLength={8} maxLength={800} required placeholder="Describe the suspected cheating…" />
             </Field>
             <Field label="Evidence screenshot">
-              <input type="file" accept="image/jpeg,image/png,image/webp" onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (!file) return;
-                void fileToImage(file).then(setCheatEvidence).catch((error) => toast.error(errText(error)));
-              }} />
+              <label className="inline-flex min-h-12 cursor-pointer items-center justify-center rounded-full bg-ink px-5 text-sm font-semibold text-paper">
+                {cheatEvidence ? "Change evidence screenshot" : "Choose evidence screenshot"}
+                <input type="file" accept="image/jpeg,image/png,image/webp" className="sr-only" onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  void fileToImage(file).then(setCheatEvidence).catch((error) => toast.error(errText(error)));
+                }} />
+              </label>
+              {cheatEvidence ? <img src={cheatEvidence} alt="" className="mt-2 max-h-32 w-full rounded-xl object-contain bg-paper" /> : null}
             </Field>
             {cheatEvidence ? <img src={cheatEvidence} alt="Cheating evidence preview" className="max-h-36 rounded-xl border border-line object-contain" /> : null}
             <Button type="submit" disabled={busy || cheatMessage.trim().length < 8 || !cheatEvidence}>Submit report to admin</Button>
@@ -302,7 +384,8 @@ function MatchBody({ view, onChange }: { view: MatchView; onChange: () => void }
                 {" · "}
                 {player.ign}
                 {" · "}
-                {player.claim === "win" ? "WIN" : player.claim === "not_win" ? "NOT WIN" : "—"}
+                {player.claim === "win" ? "WIN" : player.claim === "draw" ? "DRAW" : player.claim === "not_win" ? "NOT WIN" : "—"}
+
               </p>
             ))}
           </div>
@@ -327,7 +410,7 @@ function MatchBody({ view, onChange }: { view: MatchView; onChange: () => void }
             const who = view.players.find((player) => player.userId === shot.userId);
             return (
               <article key={shot.userId} className="rounded-3xl border border-line bg-card p-4">
-                <p className="text-sm font-medium">{who?.ign ?? "Player"} · {shot.claim === "win" ? "Win" : "Not win"} · {formatWhenTime(shot.submittedAt)}</p>
+                <p className="text-sm font-medium">{who?.ign ?? "Player"} · {shot.claim === "win" ? "Win" : shot.claim === "draw" ? "Draw" : "Not win"} · {formatWhenTime(shot.submittedAt)}</p>
                 {shot.image ? <img src={shot.image} alt="" className="mt-3 max-h-80 w-full rounded-2xl object-contain bg-paper" /> : <p className="mt-2 text-xs text-muted">Screenshot hidden until staff review.</p>}
               </article>
             );

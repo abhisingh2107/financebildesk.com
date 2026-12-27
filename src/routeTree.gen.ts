@@ -28,6 +28,7 @@ import { Route as AdminAlertsRouteImport } from './routes/admin.alerts'
 import { Route as AdminBgmiRouteImport } from './routes/admin.bgmi'
 import { Route as AdminBonusesRouteImport } from './routes/admin.bonuses'
 import { Route as AdminDepositsRouteImport } from './routes/admin.deposits'
+import { Route as AdminDevicesRouteImport } from './routes/admin.devices'
 import { Route as AdminReportsRouteImport } from './routes/admin.reports'
 import { Route as AdminRulesRouteImport } from './routes/admin.rules'
 import { Route as AdminSettingsRouteImport } from './routes/admin.settings'
@@ -141,6 +142,11 @@ const AdminBonusesRoute = AdminBonusesRouteImport.update({
 const AdminDepositsRoute = AdminDepositsRouteImport.update({
   id: '/deposits',
   path: '/deposits',
+  getParentRoute: () => AdminRoute,
+} as any)
+const AdminDevicesRoute = AdminDevicesRouteImport.update({
+  id: '/devices',
+  path: '/devices',
   getParentRoute: () => AdminRoute,
 } as any)
 const AdminReportsRoute = AdminReportsRouteImport.update({
@@ -258,6 +264,7 @@ export interface FileRoutesByFullPath {
   '/admin/bgmi': typeof AdminBgmiRoute
   '/admin/bonuses': typeof AdminBonusesRoute
   '/admin/deposits': typeof AdminDepositsRoute
+  '/admin/devices': typeof AdminDevicesRoute
   '/admin/reports': typeof AdminReportsRoute
   '/admin/rules': typeof AdminRulesRoute
   '/admin/settings': typeof AdminSettingsRoute
@@ -297,6 +304,7 @@ export interface FileRoutesByTo {
   '/admin/bgmi': typeof AdminBgmiRoute
   '/admin/bonuses': typeof AdminBonusesRoute
   '/admin/deposits': typeof AdminDepositsRoute
+  '/admin/devices': typeof AdminDevicesRoute
   '/admin/reports': typeof AdminReportsRoute
   '/admin/rules': typeof AdminRulesRoute
   '/admin/settings': typeof AdminSettingsRoute
@@ -338,6 +346,7 @@ export interface FileRoutesById {
   '/admin/bgmi': typeof AdminBgmiRoute
   '/admin/bonuses': typeof AdminBonusesRoute
   '/admin/deposits': typeof AdminDepositsRoute
+  '/admin/devices': typeof AdminDevicesRoute
   '/admin/reports': typeof AdminReportsRoute
   '/admin/rules': typeof AdminRulesRoute
   '/admin/settings': typeof AdminSettingsRoute
@@ -380,6 +389,7 @@ export interface FileRouteTypes {
     | '/admin/bgmi'
     | '/admin/bonuses'
     | '/admin/deposits'
+    | '/admin/devices'
     | '/admin/reports'
     | '/admin/rules'
     | '/admin/settings'
@@ -419,6 +429,7 @@ export interface FileRouteTypes {
     | '/admin/bgmi'
     | '/admin/bonuses'
     | '/admin/deposits'
+    | '/admin/devices'
     | '/admin/reports'
     | '/admin/rules'
     | '/admin/settings'
@@ -459,6 +470,7 @@ export interface FileRouteTypes {
     | '/admin/bgmi'
     | '/admin/bonuses'
     | '/admin/deposits'
+    | '/admin/devices'
     | '/admin/reports'
     | '/admin/rules'
     | '/admin/settings'
@@ -640,6 +652,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminDepositsRouteImport
       parentRoute: typeof AdminRoute
     }
+    '/admin/devices': {
+      id: '/admin/devices'
+      path: '/devices'
+      fullPath: '/admin/devices'
+      preLoaderRoute: typeof AdminDevicesRouteImport
+      parentRoute: typeof AdminRoute
+    }
     '/admin/reports': {
       id: '/admin/reports'
       path: '/reports'
@@ -782,6 +801,7 @@ interface AdminRouteChildren {
   AdminBgmiRoute: typeof AdminBgmiRoute
   AdminBonusesRoute: typeof AdminBonusesRoute
   AdminDepositsRoute: typeof AdminDepositsRoute
+  AdminDevicesRoute: typeof AdminDevicesRoute
   AdminReportsRoute: typeof AdminReportsRoute
   AdminRulesRoute: typeof AdminRulesRoute
   AdminSettingsRoute: typeof AdminSettingsRoute
@@ -802,6 +822,7 @@ const AdminRouteChildren: AdminRouteChildren = {
   AdminBgmiRoute: AdminBgmiRoute,
   AdminBonusesRoute: AdminBonusesRoute,
   AdminDepositsRoute: AdminDepositsRoute,
+  AdminDevicesRoute: AdminDevicesRoute,
   AdminReportsRoute: AdminReportsRoute,
   AdminRulesRoute: AdminRulesRoute,
   AdminSettingsRoute: AdminSettingsRoute,
