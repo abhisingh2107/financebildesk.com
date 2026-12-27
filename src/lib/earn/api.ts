@@ -98,7 +98,6 @@ const WITHDRAW_MSG: Record<string, string> = {
   method_disabled: "That payment method is turned off.",
   upi_required: "Enter a UPI ID.",
   bank_required: "Enter the account holder, account number, and IFSC.",
-  deposit_required: "Deposit at least ₹100 once (approved) before you can withdraw. Bonus balance alone cannot be withdrawn first.",
   duplicate: "You already have a withdrawal in progress.",
   insufficient: "Your available balance does not cover that amount.",
 };
@@ -525,7 +524,7 @@ export const listActivity = createServerFn({ method: "GET" })
     }>`
       select id, amount_cents, method, upi_id, account_holder, bank_name, account_number, ifsc, status, note, utr,
         to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as created_at
-      from withdrawals where user_id = ${context.userId} order by created_at desc limit 10
+      from withdrawals where user_id = ${context.userId} order by created_at desc limit 30
     `;
     return {
       ledger: ledger.map((row) => ({ id: row.id, kind: row.kind, amountCents: Number(row.amount_cents), note: row.note, createdAt: row.created_at })),
@@ -536,9 +535,6 @@ export const listActivity = createServerFn({ method: "GET" })
       })),
     };
   });
-
-/** Minimum approved deposit (₹100) required before any withdrawal. */
-const MIN_DEPOSIT_BEFORE_WITHDRAW_CENTS = 10000;
 
 export const requestWithdrawal = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
@@ -563,18 +559,6 @@ export const requestWithdrawal = createServerFn({ method: "POST" })
     await assertActive(sql, context.userId);
     if (data.method === "upi" && data.upiId && !/^[\w.-]{2,}@[\w.-]{2,}$/.test(data.upiId)) throw new Error("That UPI ID does not look right.");
     if (data.method === "bank" && data.ifsc && !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(data.ifsc)) throw new Error("IFSC should look like HDFC0001234.");
-
-    // First-time withdraw gate: at least ₹100 total approved deposits required
-    const dep = await sql<{ total: number }>`
-      select coalesce(sum(amount_cents), 0)::int as total
-      from deposits
-      where user_id = ${context.userId} and status = 'approved'
-    `;
-    const approvedDepositCents = Number(dep[0]?.total ?? 0);
-    if (approvedDepositCents < MIN_DEPOSIT_BEFORE_WITHDRAW_CENTS) {
-      throw new Error(WITHDRAW_MSG.deposit_required);
-    }
-
     const id = crypto.randomUUID();
     const rows = await sql<{ result: string }>`
       select request_withdrawal(${id}, ${context.userId}, ${data.amountCents}, ${data.method}, ${data.upiId}, ${data.accountHolder}, ${data.bankName}, ${data.accountNumber}, ${data.ifsc}) as result
@@ -836,6 +820,16 @@ export const adminReview = createServerFn({ method: "POST" })
     const rows = await sql<{ result: string }>`select review_submission(${data.id}, ${context.userId}, ${data.decision}, ${data.reason}) as result`;
     const code = rows[0]?.result ?? "error";
     if (code !== "ok") throw new Error(REVIEW_MSG[code] ?? "Could not review.");
+    await sql`
+      insert into admin_audit (id, admin_id, action, target_id, detail)
+      values (
+        ${crypto.randomUUID()},
+        ${context.userId},
+        ${data.decision === "approved" ? "approve_submission" : "reject_submission"},
+        ${data.id},
+        ${data.reason || (data.decision === "approved" ? "Work task approved" : "Work task rejected")}
+      )
+    `;
     return { ok: true as const };
   });
 
@@ -881,6 +875,17 @@ export const adminActWithdrawal = createServerFn({ method: "POST" })
     const rows = await sql<{ result: string }>`select act_withdrawal(${data.id}, ${context.userId}, ${data.action}, ${data.note}, ${data.utr}) as result`;
     const code = rows[0]?.result ?? "error";
     if (code !== "ok") throw new Error(ACT_MSG[code] ?? "Could not update withdrawal.");
+    const detail = [data.action, data.note, data.utr ? `UTR ${data.utr}` : ""].filter(Boolean).join(" · ");
+    await sql`
+      insert into admin_audit (id, admin_id, action, target_id, detail)
+      values (
+        ${crypto.randomUUID()},
+        ${context.userId},
+        ${`withdrawal_${data.action}`},
+        ${data.id},
+        ${detail || data.action}
+      )
+    `;
     return { ok: true as const };
   });
 
