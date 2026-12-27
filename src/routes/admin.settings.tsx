@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { useDesk } from "@/components/shell";
 import { Button, Field, PageHead, TextInput } from "@/components/ui";
 import { adminSaveSettings } from "@/lib/earn/api";
-import { CATEGORIES, errText } from "@/lib/earn/format";
+import { CATEGORIES, errText, fileToImage } from "@/lib/earn/format";
 
 export const Route = createFileRoute("/admin/settings")({
   component: SettingsAdmin,
@@ -24,6 +24,7 @@ function SettingsAdmin() {
   const [paymentMethods, setPaymentMethods] = useState(settings.paymentMethods);
   const [depositUpi, setDepositUpi] = useState(settings.depositUpi);
   const [depositPayee, setDepositPayee] = useState(settings.depositPayee);
+  const [depositQr, setDepositQr] = useState(settings.depositQr || "");
   const [supportTelegram, setSupportTelegram] = useState(settings.supportTelegram);
   const [busy, setBusy] = useState(false);
 
@@ -48,6 +49,7 @@ function SettingsAdmin() {
             paymentMethods,
             depositUpi,
             depositPayee,
+            depositQr,
             supportTelegram,
           },
         })
@@ -121,6 +123,35 @@ function SettingsAdmin() {
       </Field>
       <Field label="Deposit payee name">
         <TextInput value={depositPayee} onChange={(e) => setDepositPayee(e.target.value)} required />
+      </Field>
+      <Field label="Deposit QR image (shown on user Wallet → Deposit)">
+        <div className="space-y-3">
+          <label className="inline-flex min-h-12 cursor-pointer items-center justify-center rounded-full bg-ink px-5 text-sm font-semibold text-paper">
+            {depositQr ? "Change QR image" : "Upload QR image"}
+            <input
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              className="sr-only"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                void fileToImage(file)
+                  .then(setDepositQr)
+                  .catch((error) => toast.error(errText(error)));
+              }}
+            />
+          </label>
+          {depositQr ? (
+            <div className="flex flex-wrap items-end gap-3">
+              <img src={depositQr} alt="Deposit QR preview" className="max-h-40 rounded-xl border border-line bg-white object-contain p-2" />
+              <Button type="button" variant="quiet" onClick={() => setDepositQr("")}>
+                Remove QR
+              </Button>
+            </div>
+          ) : (
+            <p className="text-xs text-muted">Optional. Users will still see the UPI ID if QR is empty.</p>
+          )}
+        </div>
       </Field>
       <Field label="Support Telegram">
         <TextInput value={supportTelegram} onChange={(e) => setSupportTelegram(e.target.value)} required />

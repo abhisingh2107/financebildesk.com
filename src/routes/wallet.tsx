@@ -96,14 +96,10 @@ function WalletPage() {
         lede="Work, tournaments, deposits, and bonuses share this wallet. Open Deposit or Withdraw below."
       />
 
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <Balance label="Available" value={inr(desk.wallet.availableCents)} strong />
-        <Balance label="Work earnings" value={inr(desk.wallet.earnedCents)} />
-        <Balance label="Tournament earnings" value={inr(money?.tournamentCents ?? 0)} />
-        <Balance label="Pending earnings" value={inr(desk.wallet.pendingCents)} />
-        <Balance label="Deposits" value={inr(money?.depositCents ?? 0)} />
-        <Balance label="Bonuses" value={inr(money?.bonusCents ?? 0)} />
-        <Balance label="Total withdrawals" value={inr(desk.wallet.withdrawnCents)} />
+      <div className="rounded-3xl border border-line bg-ink p-6 text-paper">
+        <p className="text-xs tracking-[0.16em] text-paper/60 uppercase">Available balance</p>
+        <p className="mt-2 font-display text-4xl tabular-nums">{inr(desk.wallet.availableCents)}</p>
+        <p className="mt-2 text-sm text-paper/70">Deposit, withdraw, and full history live in the tabs below.</p>
       </div>
 
       {/* Main wallet actions: Deposit | Withdraw */}
@@ -137,12 +133,38 @@ function WalletPage() {
           <form className="space-y-4 rounded-3xl border border-line bg-card p-5" onSubmit={onDeposit}>
             <h2 className="font-display text-2xl">Deposit</h2>
             <p className="text-sm text-muted">
-              Pay {money?.depositPayee || desk.settings.depositPayee} on UPI{" "}
-              {money?.depositUpi || desk.settings.depositUpi}, then send the amount, screenshot, and UTR.
+              Pay to <span className="font-medium text-ink">{money?.depositPayee || desk.settings.depositPayee}</span>, then submit amount, UTR, and payment screenshot.
             </p>
-            <p className="rounded-2xl bg-paper px-3 py-2 text-xs text-muted">
-              First-time tip: deposit at least ₹100 (approved) once before you can withdraw. Bonus alone is not enough for the first withdrawal.
-            </p>
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="rounded-2xl border border-line bg-paper p-4">
+                <p className="text-xs font-semibold tracking-wide text-muted uppercase">UPI</p>
+                <p className="mt-2 font-display text-xl break-all">{money?.depositUpi || desk.settings.depositUpi}</p>
+                <button
+                  type="button"
+                  className="mt-3 inline-flex min-h-10 items-center rounded-full border border-line bg-card px-3 text-xs font-medium"
+                  onClick={() => {
+                    const id = money?.depositUpi || desk.settings.depositUpi;
+                    void navigator.clipboard.writeText(id).then(() => toast.success("UPI ID copied"));
+                  }}
+                >
+                  Copy UPI ID
+                </button>
+              </div>
+              <div className="rounded-2xl border border-line bg-paper p-4 text-center">
+                <p className="text-xs font-semibold tracking-wide text-muted uppercase">QR code</p>
+                {(money?.depositQr || desk.settings.depositQr) ? (
+                  <img
+                    src={money?.depositQr || desk.settings.depositQr}
+                    alt="Deposit QR"
+                    className="mx-auto mt-3 max-h-48 w-full max-w-[12rem] rounded-xl object-contain bg-white p-2"
+                  />
+                ) : (
+                  <p className="mt-3 text-sm text-muted">QR not set yet. Owner can upload it in Admin → Settings.</p>
+                )}
+              </div>
+            </div>
+
             <Field label="Amount (₹)">
               <TextInput inputMode="decimal" value={depositAmount} onChange={(e) => setDepositAmount(e.target.value)} required />
             </Field>
@@ -150,17 +172,22 @@ function WalletPage() {
               <TextInput value={utr} onChange={(e) => setUtr(e.target.value)} required placeholder="123456789012" />
             </Field>
             <Field label="Payment screenshot">
-              <input
-                type="file"
-                accept="image/jpeg,image/png,image/webp"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (!file) return;
-                  void fileToImage(file)
-                    .then(setShot)
-                    .catch((error) => toast.error(errText(error)));
-                }}
-              />
+              <label className="inline-flex min-h-12 cursor-pointer items-center justify-center rounded-full bg-ink px-5 text-sm font-semibold text-paper">
+                {shot ? "Change payment screenshot" : "Choose payment screenshot"}
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  className="sr-only"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    void fileToImage(file)
+                      .then(setShot)
+                      .catch((error) => toast.error(errText(error)));
+                  }}
+                />
+              </label>
+              {shot ? <img src={shot} alt="" className="mt-2 max-h-40 w-full rounded-xl object-contain bg-paper" /> : null}
             </Field>
             <Button type="submit" disabled={busy || desk.status !== "active"}>
               {busy ? "Sending…" : "Submit deposit"}
@@ -260,21 +287,6 @@ function WalletPage() {
         </div>
       ) : null}
 
-      {/* Bonuses stay visible under wallet for reference */}
-      <h2 className="mt-10 font-display text-2xl">Bonuses</h2>
-      <div className="mt-3 space-y-3">
-        {money?.bonuses.length === 0 ? <p className="text-sm text-muted">No bonuses yet.</p> : null}
-        {money?.bonuses.map((row) => (
-          <article key={row.publicId} className="rounded-3xl border border-line bg-card p-4">
-            <div className="flex items-baseline justify-between gap-3">
-              <p className="font-display text-2xl tabular-nums">{inr(row.amountCents)}</p>
-              <p className="text-xs text-muted">{row.publicId}</p>
-            </div>
-            <p className="mt-1 text-sm">{row.reason}</p>
-            <p className="mt-1 text-xs text-muted">{formatWhenTime(row.createdAt)}</p>
-          </article>
-        ))}
-      </div>
     </div>
   );
 }
