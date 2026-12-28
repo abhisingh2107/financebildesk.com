@@ -6,8 +6,12 @@ import { Button, Field, PageHead, TextArea, TextInput } from "@/components/ui";
 import { errText, formatWhenTime, inr } from "@/lib/earn/format";
 import {
   adminAwardTournament,
+  adminCompleteTournamentResults,
+  adminReviewTournamentResult,
+  adminListResultSubmissions,
   adminPublishTournamentRoom,
   adminRequestTournamentRoom,
+  adminSavePrizeSlots,
   adminSaveTournament,
   getTournament,
   listTournaments,
@@ -50,6 +54,9 @@ function TourneyAdmin() {
       </div>
       {selected && detail.data ? (
         <RoomDesk tournamentId={selected} detail={detail.data} />
+      ) : null}
+      {selected && detail.data ? (
+        <ResultsDesk tournamentId={selected} />
       ) : null}
       {detail.data?.roster ? (
         <section className="mt-8">
@@ -217,6 +224,187 @@ function RoomDesk({ tournamentId, detail }: { tournamentId: string; detail: any 
           {!detail?.roster?.length ? <p className="text-sm text-muted">No registered players yet.</p> : null}
         </div>
       </div>
+    </section>
+  );
+}
+
+
+function ResultsDesk({ tournamentId }: { tournamentId: string }) {
+  const queryClient = useQueryClient();
+  const results = useQuery({
+    queryKey: ["cup-results", tournamentId],
+    queryFn: () => adminListResultSubmissions({ data: { tournamentId } }),
+  });
+  const [fromRank, setFromRank] = useState("1");
+  const [toRank, setToRank] = useState("1");
+  const [amount, setAmount] = useState("");
+  const [slots, setSlots] = useState<{ fromRank: number; toRank: number; amountRupees: number }[]>([]);
+  const [busy, setBusy] = useState(false);
+
+  // hydrate slots from server when loaded
+  const serverSlots = results.data?.slots ?? [];
+  const displaySlots = slots.length ? slots : serverSlots.map((s) => ({
+    fromRank: s.fromRank,
+    toRank: s.toRank,
+    amountRupees: s.amountCents / 100,
+  }));
+
+  return (
+    <section className="mt-8 space-y-4 rounded-3xl border border-line bg-card p-5">
+      <h2 className="font-display text-2xl">Prize slots & result proofs</h2>
+      <p className="text-sm text-muted">
+        Set how much each finishing range gets. When match is <strong>live</strong>, players wait 10 minutes then upload rank + screenshot.
+        Confirm to auto-pay matching ranks and delete all screenshots.
+      </p>
+
+      <div className="flex flex-wrap items-end gap-2">
+        <Field label="From rank"><TextInput value={fromRank} onChange={(e) => setFromRank(e.target.value)} className="max-w-24" /></Field>
+        <Field label="To rank"><TextInput value={toRank} onChange={(e) => setToRank(e.target.value)} className="max-w-24" /></Field>
+        <Field label="Amount ₹"><TextInput value={amount} onChange={(e) => setAmount(e.target.value)} className="max-w-28" /></Field>
+        <Button
+          type="button"
+          variant="quiet"
+          onClick={() => {
+            const fr = Number(fromRank);
+            const tr = Number(toRank);
+            const am = Number(amount);
+            if (!fr || !tr || tr < fr || !Number.isFinite(am) || am < 0) {
+              toast.error("Invalid slot");
+              return;
+            }
+            setSlots((prev) => {
+              const base = prev.length ? prev : serverSlots.map((s) => ({ fromRank: s.fromRank, toRank: s.toRank, amountRupees: s.amountCents / 100 }));
+              return [...base, { fromRank: fr, toRank: tr, amountRupees: am }];
+            });
+            setAmount("");
+          }}
+        >
+          Add slot
+        </Button>
+        <Button
+          type="button"
+          disabled={busy}
+          onClick={() => {
+            const payload = displaySlots;
+            if (!payload.length) {
+              toast.error("Add at least one slot");
+              return;
+            }
+            setBusy(true);
+            void adminSavePrizeSlots({ data: { tournamentId, slots: payload } })
+              .then(async () => {
+                toast.success("Prize slots saved");
+                setSlots([]);
+                await queryClient.invalidateQueries({ queryKey: ["cup-results", tournamentId] });
+              })
+              .catch((e) => toast.error(errText(e)))
+              .finally(() => setBusy(false));
+          }}
+        >
+          Save prize slots
+        </Button>
+      </div>
+
+      <div className="space-y-1 text-sm">
+        {displaySlots.map((s, i) => (
+          <p key={i}>
+            Rank {s.fromRank === s.toRank ? `#${s.fromRank}` : `#${s.fromRank}–#${s.toRank}`} → ₹{s.amountRupees}
+          </p>
+        ))}
+        {!displaySlots.length ? <p className="text-muted">No prize slots yet.</p> : null}
+      </div>
+
+      <h3 className="font-display text-xl">Submitted results (rank order — verify each)</h3>
+      <p className="text-sm text-muted">Open every screenshot. Approve only if the rank is real. Reject fake claims → player gets a warning and is removed from prize list.</p>
+      <div className="space-y-3">
+        {(results.data?.submissions ?? []).map((s) => (
+          <div key={s.userId} className="rounded-2xl border border-line p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="font-medium">
+                #{s.claimedRank} · {s.ign} · UID {s.uid}
+              </p>
+              <span className="rounded-full border border-line px-2.5 py-1 text-xs font-medium capitalize">
+                {s.reviewStatus || "pending"}
+              </span>
+            </div>
+            <p className="text-xs text-muted">{s.submittedAt ? formatWhenTime(s.submittedAt) : ""}</p>
+            {s.reviewNote ? <p className="mt-1 text-xs text-muted">{s.reviewNote}</p> : null}
+            {s.image ? (
+              <img src={s.image} alt={`Rank ${s.claimedRank}`} className="mt-2 max-h-64 rounded-xl border border-line" />
+            ) : (
+              <p className="mt-1 text-xs text-muted">Screenshot removed / not available</p>
+            )}
+            {(s.reviewStatus || "pending") === "pending" ? (
+              <div className="mt-3 flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setBusy(true);
+                    void adminReviewTournamentResult({
+                      data: { tournamentId, userId: s.userId, decision: "approved" },
+                    })
+                      .then(async () => {
+                        toast.success(`Approved #${s.claimedRank} · ${s.ign}`);
+                        await queryClient.invalidateQueries({ queryKey: ["cup-results", tournamentId] });
+                      })
+                      .catch((e) => toast.error(errText(e)))
+                      .finally(() => setBusy(false));
+                  }}
+                >
+                  Approve
+                </Button>
+                <Button
+                  type="button"
+                  variant="quiet"
+                  disabled={busy}
+                  onClick={() => {
+                    if (!confirm(`Reject ${s.ign} as fake/invalid? They get a warning and no prize.`)) return;
+                    setBusy(true);
+                    void adminReviewTournamentResult({
+                      data: {
+                        tournamentId,
+                        userId: s.userId,
+                        decision: "rejected",
+                        note: `Fake or invalid proof for rank #${s.claimedRank}`,
+                      },
+                    })
+                      .then(async () => {
+                        toast.success(`Rejected ${s.ign} · warning issued`);
+                        await queryClient.invalidateQueries({ queryKey: ["cup-results", tournamentId] });
+                      })
+                      .catch((e) => toast.error(errText(e)))
+                      .finally(() => setBusy(false));
+                  }}
+                >
+                  Reject + warning
+                </Button>
+              </div>
+            ) : null}
+          </div>
+        ))}
+        {!results.data?.submissions?.length ? <p className="text-sm text-muted">No proofs uploaded yet.</p> : null}
+      </div>
+
+      <Button
+        type="button"
+        disabled={busy}
+        onClick={() => {
+          if (!confirm("Only APPROVED players get paid. Then tournament completes and all screenshots are deleted. Continue?")) return;
+          setBusy(true);
+          void adminCompleteTournamentResults({ data: { tournamentId } })
+            .then(async (r) => {
+              toast.success(`Completed. Paid ${r.paid} player(s). Screenshots cleared.`);
+              await queryClient.invalidateQueries({ queryKey: ["cup-results", tournamentId] });
+              await queryClient.invalidateQueries({ queryKey: ["cups"] });
+              await queryClient.invalidateQueries({ queryKey: ["cup", tournamentId] });
+            })
+            .catch((e) => toast.error(errText(e)))
+            .finally(() => setBusy(false));
+        }}
+      >
+        Confirm approved & complete tournament
+      </Button>
     </section>
   );
 }

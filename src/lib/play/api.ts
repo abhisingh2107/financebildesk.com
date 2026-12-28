@@ -1098,6 +1098,7 @@ export const getTournament = createServerFn({ method: "POST" })
              t.prize_notes, t.rules, t.starts_at, t.max_players, t.status, t.result_notes,
              t.room_id, t.room_password, t.room_published_at, t.room_request_user_id,
              t.pending_room_id, t.pending_room_password, t.pending_room_by, t.pending_room_at,
+             t.live_at, t.result_upload_opens_at,
              (select count(*)::int from tournament_players tp where tp.tournament_id = t.id) as joined,
              exists (select 1 from tournament_players tp where tp.tournament_id = t.id and tp.user_id = ${context.userId}) as mine
       from tournaments t
@@ -1143,8 +1144,13 @@ export const getTournament = createServerFn({ method: "POST" })
       order by a.created_at asc
     `;
     const roomPublished = Boolean(row.room_id && row.room_password && row.room_published_at);
-    const showRoom = staff || (Boolean(row.mine) && roomPublished);
-    return {
+    const uploadOpensMs = row.result_upload_opens_at ? new Date(String(row.result_upload_opens_at)).getTime() : 0;
+    const resultWindowOpen = uploadOpensMs > 0 && Date.now() >= uploadOpensMs;
+    // Room ONLY for registered players — never for guests (even if staff is browsing as user view).
+    // Hide after 10-min proof window opens. Staff manages room from Admin → Tournaments.
+    const showRoom =
+      Boolean(row.mine) && roomPublished && row.status === "live" && !resultWindowOpen;
+    const result = {
       id: row.id,
       title: row.title,
       description: row.description,
@@ -1192,7 +1198,127 @@ export const getTournament = createServerFn({ method: "POST" })
         publicId: winner.public_id,
         note: winner.note,
       })),
+      liveAt: stamp(row.live_at),
+      resultUploadOpensAt: stamp(row.result_upload_opens_at),
+      prizeSlots: [] as { fromRank: number; toRank: number; amountCents: number }[],
+      myResult: null as { claimedRank: number; submittedAt: string | null; reviewStatus?: string } | null,
+      verifiedPlacements: [] as { ign: string; rank: number; userId: string }[],
+      resultWindowOpen: false,
+      canSubmitResult: false,
+      teamMaxSize: teamSizeForFormat(String(row.format || "Squad")),
+      teamMinSize: minTeamSizeForFormat(String(row.format || "Squad")),
+      myTeamName: "" as string,
+      myTeam: [] as { userId: string; ign: string; uid: string; isCaptain: boolean }[],
+      canInviteTeammate: false,
     };
+
+    try {
+      await ensureTournamentResultTables(sql);
+      const slots = await sql<{ from_rank: number; to_rank: number; amount_cents: number }>`
+        select from_rank, to_rank, amount_cents from tournament_prize_slots
+        where tournament_id = ${row.id} order by from_rank asc
+      `;
+      result.prizeSlots = slots.map((s) => ({
+        fromRank: Number(s.from_rank),
+        toRank: Number(s.to_rank),
+        amountCents: Number(s.amount_cents),
+      }));
+      if (row.mine) {
+        const mine = await sql<{ claimed_rank: number; submitted_at: unknown; review_status: string }>`
+          select claimed_rank, submitted_at, coalesce(review_status, 'pending') as review_status
+          from tournament_result_submissions
+          where tournament_id = ${row.id} and user_id = ${context.userId}
+        `;
+        if (mine[0]) {
+          (result as any).myResult = {
+            claimedRank: Number(mine[0].claimed_rank),
+            submittedAt: stamp(mine[0].submitted_at),
+            reviewStatus: mine[0].review_status || "pending",
+          };
+        }
+      }
+      // Approved placements (rank board) — visible once reviews start / match done
+      const board = await sql<{ ign: string; claimed_rank: number; review_status: string; user_id: string }>`
+        select p.ign, s.claimed_rank, coalesce(s.review_status, 'pending') as review_status, s.user_id
+        from tournament_result_submissions s
+        join tournament_players p on p.tournament_id = s.tournament_id and p.user_id = s.user_id
+        where s.tournament_id = ${row.id}
+          and coalesce(s.review_status, 'pending') = 'approved'
+        order by s.claimed_rank asc
+      `;
+      (result as any).verifiedPlacements = board.map((b) => ({
+        ign: b.ign,
+        rank: Number(b.claimed_rank),
+        userId: b.user_id,
+      }));
+      const opensAt = row.result_upload_opens_at ? new Date(String(row.result_upload_opens_at)).getTime() : 0;
+      result.canSubmitResult =
+        Boolean(row.mine) && row.status === "live" && !result.myResult && opensAt > 0 && Date.now() >= opensAt;
+      (result as any).resultWindowOpen = opensAt > 0 && Date.now() >= opensAt;
+
+      try {
+        await ensureTournamentTeamTables(sql);
+        const maxT = teamSizeForFormat(String(row.format || "Squad"));
+        (result as any).teamMaxSize = maxT;
+        if (row.mine) {
+          const me = await sql<{ team_id: string | null; team_name: string | null; is_captain: boolean }>`
+            select team_id, team_name, coalesce(is_captain, false) as is_captain
+            from tournament_players
+            where tournament_id = ${row.id} and user_id = ${context.userId}
+          `;
+          const teamId = me[0]?.team_id || null;
+          let isCaptain = Boolean(me[0]?.is_captain);
+          (result as any).myTeamName = me[0]?.team_name || "";
+          if (teamId) {
+            const mates = await sql<{ user_id: string; ign: string; bgmi_uid: string; is_captain: boolean; team_name: string | null }>`
+              select user_id, ign, bgmi_uid, coalesce(is_captain, false) as is_captain, team_name
+              from tournament_players
+              where tournament_id = ${row.id} and team_id = ${teamId}
+              order by is_captain desc, joined_at asc
+            `;
+            (result as any).myTeam = mates.map((m) => ({
+              userId: m.user_id,
+              ign: m.ign,
+              uid: m.bgmi_uid,
+              isCaptain: Boolean(m.is_captain),
+            }));
+            const self = mates.find((m) => m.user_id === context.userId);
+            isCaptain = Boolean(self?.is_captain);
+            const named = mates.find((m) => m.team_name)?.team_name || "";
+            if (named) (result as any).myTeamName = named;
+            const tn = await sql<{ name: string }>`
+              select name from tournament_teams where id = ${teamId} limit 1
+            `;
+            if (tn[0]?.name) (result as any).myTeamName = tn[0].name;
+          } else {
+            // Solo registered — show self so UI is not empty
+            const selfRow = await sql<{ ign: string; bgmi_uid: string }>`
+              select ign, bgmi_uid from tournament_players
+              where tournament_id = ${row.id} and user_id = ${context.userId}
+            `;
+            if (selfRow[0]) {
+              (result as any).myTeam = [{
+                userId: context.userId,
+                ign: selfRow[0].ign,
+                uid: selfRow[0].bgmi_uid,
+                isCaptain: true,
+              }];
+              isCaptain = true;
+            }
+          }
+          const minT = minTeamSizeForFormat(String(row.format || "Squad"));
+          (result as any).teamMinSize = minT;
+          const cur = ((result as any).myTeam || []).length || 1;
+          (result as any).isCaptain = isCaptain;
+          (result as any).canInviteTeammate =
+            row.status === "open" && maxT > 1 && cur < maxT && isCaptain;
+          (result as any).teamNeedsMore = maxT > 1 && cur < minT;
+        }
+      } catch { /* optional */ }
+    } catch {
+      /* migrate first */
+    }
+    return result;
   });
 
 export const joinTournament = createServerFn({ method: "POST" })
@@ -1250,6 +1376,32 @@ export const joinTournament = createServerFn({ method: "POST" })
       select user_id from seat
     `;
     if (!joined[0]?.user_id) need("Could not register. Check the fee, open spots, and that you are not already in.");
+
+    // Attach to team if this player accepted an invite
+    try {
+      await ensureTournamentTeamTables(sql);
+      const inv = await sql<{ team_id: string; id: string }>`
+        select team_id, id from tournament_team_invites
+        where tournament_id = ${data.id} and to_user_id = ${context.userId} and status = 'accepted'
+        order by created_at desc limit 1
+      `;
+      if (inv[0]?.team_id) {
+        const cupFmt = await sql<{ format: string }>`select format from tournaments where id = ${data.id}`;
+        const maxTeam = teamSizeForFormat(cupFmt[0]?.format || "Squad");
+        const members = await sql<{ n: number }>`
+          select count(*)::int as n from tournament_players
+          where tournament_id = ${data.id} and team_id = ${inv[0].team_id}
+        `;
+        if ((members[0]?.n ?? 0) < maxTeam) {
+          await sql`
+            update tournament_players
+            set team_id = ${inv[0].team_id}, is_captain = false
+            where tournament_id = ${data.id} and user_id = ${context.userId}
+          `;
+        }
+      }
+    } catch { /* optional */ }
+
     return { ok: true as const };
   });
 
@@ -1427,21 +1579,50 @@ export const getHistory = createServerFn({ method: "GET" })
       where p.user_id = ${context.userId}
       order by m.updated_at desc limit 30
     `;
-    const cups = await sql<{
+    let cups: {
       id: string;
       title: string;
       status: string;
       format: string;
       at: string;
       entry_fee_paid: number;
-    }>`
-      select t.id, t.title, t.status, t.format,
-             to_char(tp.joined_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as at,
-             tp.entry_fee_paid
-      from tournament_players tp join tournaments t on t.id = tp.tournament_id
-      where tp.user_id = ${context.userId}
-      order by tp.joined_at desc limit 30
-    `;
+      claimed_rank: number | null;
+      review_status: string | null;
+      prize_cents: number | null;
+      prize_public_id: string | null;
+    }[] = [];
+    try {
+      cups = await sql`
+        select t.id, t.title, t.status, t.format,
+               to_char(tp.joined_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as at,
+               tp.entry_fee_paid,
+               s.claimed_rank,
+               s.review_status,
+               a.amount_cents as prize_cents,
+               a.public_id as prize_public_id
+        from tournament_players tp
+        join tournaments t on t.id = tp.tournament_id
+        left join tournament_result_submissions s
+          on s.tournament_id = tp.tournament_id and s.user_id = tp.user_id
+        left join tournament_awards a
+          on a.tournament_id = tp.tournament_id and a.user_id = tp.user_id
+        where tp.user_id = ${context.userId}
+        order by tp.joined_at desc limit 30
+      `;
+    } catch {
+      cups = await sql`
+        select t.id, t.title, t.status, t.format,
+               to_char(tp.joined_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as at,
+               tp.entry_fee_paid,
+               null::int as claimed_rank,
+               null::text as review_status,
+               null::int as prize_cents,
+               null::text as prize_public_id
+        from tournament_players tp join tournaments t on t.id = tp.tournament_id
+        where tp.user_id = ${context.userId}
+        order by tp.joined_at desc limit 30
+      `;
+    }
     return {
       tasks,
       matches: matches.map((row) => {
@@ -1464,6 +1645,10 @@ export const getHistory = createServerFn({ method: "GET" })
         format: row.format,
         at: row.at,
         entryCents: Number(row.entry_fee_paid ?? 0),
+        claimedRank: row.claimed_rank != null ? Number(row.claimed_rank) : null,
+        reviewStatus: row.review_status || null,
+        prizeCents: row.prize_cents != null ? Number(row.prize_cents) : null,
+        prizePublicId: row.prize_public_id || null,
       })),
     };
   });
@@ -2152,11 +2337,84 @@ async function applyTournamentStatus(sql: Sql, tournamentId: string, status: str
     if (rows[0]?.cancel_tournament !== "ok") need("Tournament was already cancelled.");
     return;
   }
-  await sql`
-    update tournaments set status = ${status}, updated_at = now()
-    where id = ${tournamentId} and status <> 'cancelled'
-  `;
+  if (status === "live") {
+    await sql`
+      update tournaments
+      set status = 'live',
+          live_at = coalesce(live_at, now()),
+          result_upload_opens_at = coalesce(result_upload_opens_at, now() + interval '10 minutes'),
+          updated_at = now()
+      where id = ${tournamentId} and status <> 'cancelled'
+    `;
+    // Notify every registered player
+    const titleRow = await sql<{ title: string }>`select title from tournaments where id = ${tournamentId}`;
+    const cupTitle = titleRow[0]?.title || "Tournament";
+    const players = await sql<{ user_id: string }>`
+      select user_id from tournament_players where tournament_id = ${tournamentId}
+    `;
+    for (const p of players) {
+      const nid = `tourn-live-${tournamentId}-${p.user_id}`;
+      await sql`
+        insert into notifications (id, user_id, title, body)
+        values (
+          ${nid},
+          ${p.user_id},
+          'Tournament is LIVE',
+          ${`"${cupTitle}" is live now. Open the tournament for room details and join.` }
+        )
+        on conflict (id) do update set title = excluded.title, body = excluded.body, read = false
+      `;
+      try {
+        const { pushToUser } = await import("@/lib/play/push.server");
+        await pushToUser(
+          sql,
+          p.user_id,
+          "Tournament is LIVE",
+          `"${cupTitle}" is live. Open the app and join.`,
+          `/tournaments/${tournamentId}`,
+        );
+      } catch { /* optional */ }
+    }
+  } else {
+    await sql`
+      update tournaments set status = ${status}, updated_at = now()
+      where id = ${tournamentId} and status <> 'cancelled'
+    `;
+  }
   await audit(sql, actor, "tournament_status", tournamentId, status);
+}
+
+async function ensureTournamentResultTables(sql: Sql) {
+  await sql`alter table tournaments add column if not exists live_at timestamptz`;
+  await sql`alter table tournaments add column if not exists result_upload_opens_at timestamptz`;
+  await sql`
+    create table if not exists tournament_prize_slots (
+      tournament_id text not null references tournaments (id) on delete cascade,
+      from_rank int not null check (from_rank >= 1),
+      to_rank int not null check (to_rank >= from_rank),
+      amount_cents int not null check (amount_cents >= 0),
+      primary key (tournament_id, from_rank, to_rank)
+    )
+  `;
+  await sql`
+    create table if not exists tournament_result_submissions (
+      id text primary key,
+      tournament_id text not null references tournaments (id) on delete cascade,
+      user_id text not null references profiles (user_id),
+      claimed_rank int not null check (claimed_rank >= 1 and claimed_rank <= 256),
+      image_data text,
+      review_status text not null default 'pending',
+      reviewed_by text,
+      reviewed_at timestamptz,
+      review_note text not null default '',
+      submitted_at timestamptz not null default now(),
+      unique (tournament_id, user_id)
+    )
+  `;
+  await sql`alter table tournament_result_submissions add column if not exists review_status text not null default 'pending'`;
+  await sql`alter table tournament_result_submissions add column if not exists reviewed_by text`;
+  await sql`alter table tournament_result_submissions add column if not exists reviewed_at timestamptz`;
+  await sql`alter table tournament_result_submissions add column if not exists review_note text not null default ''`;
 }
 
 export const adminAwardTournament = createServerFn({ method: "POST" })
@@ -2603,4 +2861,878 @@ export const listAdminAudit = createServerFn({ method: "GET" })
       detail: row.detail || row.action,
       createdAt: row.created_at,
     }));
+  });
+
+/* ===== Tournament placement results (rank + proof) ===== */
+
+export const adminSavePrizeSlots = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown) => {
+    if (!isRecord(input) || typeof input.tournamentId !== "string") need("Tournament missing.");
+    if (!Array.isArray(input.slots)) need("Prize slots required.");
+    const slots: { fromRank: number; toRank: number; amountCents: number }[] = [];
+    for (const raw of input.slots) {
+      if (!isRecord(raw)) continue;
+      const fromRank = Math.round(Number(raw.fromRank));
+      const toRank = Math.round(Number(raw.toRank));
+      const amountRupees = Number(raw.amountRupees ?? raw.amount);
+      if (!Number.isFinite(fromRank) || fromRank < 1) need("Invalid from rank.");
+      if (!Number.isFinite(toRank) || toRank < fromRank) need("toRank must be >= fromRank.");
+      if (!Number.isFinite(amountRupees) || amountRupees < 0) need("Invalid prize amount.");
+      slots.push({ fromRank, toRank, amountCents: Math.round(amountRupees * 100) });
+    }
+    if (slots.length === 0) need("Add at least one prize slot.");
+    return { tournamentId: input.tournamentId, slots };
+  })
+  .handler(async ({ context, data }) => {
+    const sql = await getSql();
+    await requireAdminPerm(sql, context.userId, "tournament");
+    await ensureTournamentResultTables(sql);
+    const t = await sql<{ id: string }>`select id from tournaments where id = ${data.tournamentId}`;
+    if (!t[0]) need("Tournament not found.");
+    await sql`delete from tournament_prize_slots where tournament_id = ${data.tournamentId}`;
+    for (const slot of data.slots) {
+      await sql`
+        insert into tournament_prize_slots (tournament_id, from_rank, to_rank, amount_cents)
+        values (${data.tournamentId}, ${slot.fromRank}, ${slot.toRank}, ${slot.amountCents})
+      `;
+    }
+    await audit(sql, context.userId, "tournament_prize_slots", data.tournamentId, `${data.slots.length} slots`);
+    return { ok: true as const };
+  });
+
+export const adminListResultSubmissions = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown) => {
+    if (!isRecord(input) || typeof input.tournamentId !== "string") need("Tournament missing.");
+    return { tournamentId: input.tournamentId };
+  })
+  .handler(async ({ context, data }) => {
+    const sql = await getSql();
+    await requireAdminPerm(sql, context.userId, "tournament");
+    await ensureTournamentResultTables(sql);
+    const rows = await sql<{
+      user_id: string;
+      ign: string;
+      bgmi_uid: string;
+      claimed_rank: number;
+      image_data: string | null;
+      submitted_at: unknown;
+      review_status: string;
+      review_note: string;
+    }>`
+      select s.user_id, p.ign, p.bgmi_uid, s.claimed_rank, s.image_data, s.submitted_at,
+             coalesce(s.review_status, 'pending') as review_status,
+             coalesce(s.review_note, '') as review_note
+      from tournament_result_submissions s
+      join tournament_players p on p.tournament_id = s.tournament_id and p.user_id = s.user_id
+      where s.tournament_id = ${data.tournamentId}
+      order by s.claimed_rank asc, s.submitted_at asc
+    `;
+    const slots = await sql<{ from_rank: number; to_rank: number; amount_cents: number }>`
+      select from_rank, to_rank, amount_cents from tournament_prize_slots
+      where tournament_id = ${data.tournamentId}
+      order by from_rank asc
+    `;
+    return {
+      slots: slots.map((s) => ({
+        fromRank: Number(s.from_rank),
+        toRank: Number(s.to_rank),
+        amountCents: Number(s.amount_cents),
+      })),
+      submissions: rows.map((r) => ({
+        userId: r.user_id,
+        ign: r.ign,
+        uid: r.bgmi_uid,
+        claimedRank: Number(r.claimed_rank),
+        image: r.image_data,
+        submittedAt: stamp(r.submitted_at),
+        reviewStatus: r.review_status || "pending",
+        reviewNote: r.review_note || "",
+      })),
+    };
+  });
+
+
+export const adminReviewTournamentResult = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown) => {
+    if (!isRecord(input) || typeof input.tournamentId !== "string" || typeof input.userId !== "string") {
+      need("Pick a submission.");
+    }
+    const decision = String(input.decision ?? "");
+    if (decision !== "approved" && decision !== "rejected") need("Choose approve or reject.");
+    return {
+      tournamentId: input.tournamentId,
+      userId: input.userId,
+      decision: decision as "approved" | "rejected",
+      note: String(input.note ?? "").trim().slice(0, 300),
+    };
+  })
+  .handler(async ({ context, data }) => {
+    const sql = await getSql();
+    await requireAdminPerm(sql, context.userId, "tournament");
+    await ensureTournamentResultTables(sql);
+
+    const rows = await sql<{ user_id: string; claimed_rank: number }>`
+      select user_id, claimed_rank from tournament_result_submissions
+      where tournament_id = ${data.tournamentId} and user_id = ${data.userId}
+    `;
+    if (!rows[0]) need("Submission not found.");
+
+    const note =
+      data.note ||
+      (data.decision === "approved"
+        ? `Rank #${rows[0].claimed_rank} verified`
+        : `Fake/invalid proof for claimed rank #${rows[0].claimed_rank}`);
+
+    await sql`
+      update tournament_result_submissions
+      set review_status = ${data.decision},
+          reviewed_by = ${context.userId},
+          reviewed_at = now(),
+          review_note = ${note},
+          image_data = case when ${data.decision} = 'rejected' then null else image_data end
+      where tournament_id = ${data.tournamentId} and user_id = ${data.userId}
+    `;
+
+    if (data.decision === "rejected") {
+      const wid = crypto.randomUUID();
+      await sql`
+        insert into player_warnings (id, user_id, match_id, reason, issued_by, active)
+        values (
+          ${wid},
+          ${data.userId},
+          null,
+          ${`Tournament fake result: ${note}`},
+          ${context.userId},
+          true
+        )
+      `;
+      const cnt = await sql<{ cnt: string }>`
+        select count(*)::text as cnt from player_warnings where user_id = ${data.userId} and active = true
+      `;
+      const activeWarnings = Number(cnt[0]?.cnt ?? 0);
+      const warnBody =
+        activeWarnings >= 3
+          ? `Your tournament result was rejected as fake/invalid (${activeWarnings}/3 warnings). TDM may be suspended. Contact @Auric_Admin.`
+          : `Your tournament result was rejected as fake/invalid (${activeWarnings}/3 warnings). Do not submit false ranks.`;
+      const nid = `tourn-reject-${data.tournamentId}-${data.userId}`;
+      await sql`
+        insert into notifications (id, user_id, title, body)
+        values (${nid}, ${data.userId}, 'Tournament result rejected', ${warnBody})
+        on conflict (id) do update set title = excluded.title, body = excluded.body, read = false
+      `;
+      try {
+        const { pushToUser } = await import("@/lib/play/push.server");
+        await pushToUser(sql, data.userId, "Tournament result rejected", warnBody, "/tournaments");
+      } catch { /* optional */ }
+    } else {
+      const nid = `tourn-approve-${data.tournamentId}-${data.userId}`;
+      await sql`
+        insert into notifications (id, user_id, title, body)
+        values (
+          ${nid},
+          ${data.userId},
+          'Tournament result verified',
+          ${`Owner verified your rank #${rows[0].claimed_rank}. Prize will be paid when the tournament is completed.`}
+        )
+        on conflict (id) do update set title = excluded.title, body = excluded.body, read = false
+      `;
+    }
+
+    await audit(sql, context.userId, "tournament_result_review", data.tournamentId, `${data.userId}:${data.decision}`);
+    return { ok: true as const, decision: data.decision };
+  });
+
+export const adminCompleteTournamentResults = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown) => {
+    if (!isRecord(input) || typeof input.tournamentId !== "string") need("Tournament missing.");
+    return { tournamentId: input.tournamentId };
+  })
+  .handler(async ({ context, data }) => {
+    const sql = await getSql();
+    await requireAdminPerm(sql, context.userId, "tournament");
+    await ensureTournamentResultTables(sql);
+
+    const t = await sql<{ status: string }>`select status from tournaments where id = ${data.tournamentId}`;
+    if (!t[0]) need("Tournament not found.");
+    if (t[0].status === "completed") need("Already completed.");
+
+    const slots = await sql<{ from_rank: number; to_rank: number; amount_cents: number }>`
+      select from_rank, to_rank, amount_cents from tournament_prize_slots
+      where tournament_id = ${data.tournamentId}
+    `;
+    const pending = await sql<{ n: number }>`
+      select count(*)::int as n from tournament_result_submissions
+      where tournament_id = ${data.tournamentId} and coalesce(review_status, 'pending') = 'pending'
+    `;
+    if ((pending[0]?.n ?? 0) > 0) {
+      need("Review every screenshot first. Approve or reject each player, then confirm.");
+    }
+
+    const subs = await sql<{ user_id: string; claimed_rank: number }>`
+      select user_id, claimed_rank from tournament_result_submissions
+      where tournament_id = ${data.tournamentId}
+        and coalesce(review_status, 'pending') = 'approved'
+      order by claimed_rank asc
+    `;
+
+    let paid = 0;
+    for (const sub of subs) {
+      const rank = Number(sub.claimed_rank);
+      const slot = slots.find((s) => rank >= Number(s.from_rank) && rank <= Number(s.to_rank));
+      if (!slot || Number(slot.amount_cents) <= 0) continue;
+      // skip if already awarded
+      const existing = await sql<{ n: number }>`
+        select count(*)::int as n from tournament_awards
+        where tournament_id = ${data.tournamentId} and user_id = ${sub.user_id}
+      `;
+      if ((existing[0]?.n ?? 0) > 0) continue;
+      const id = crypto.randomUUID();
+      const rows = await sql<{ award_tournament: string }>`
+        select award_tournament(
+          ${id}, ${context.userId}, ${data.tournamentId}, ${sub.user_id},
+          ${Number(slot.amount_cents)}, ${`Rank #${rank}`}
+        ) as award_tournament
+      `;
+      const code = rows[0]?.award_tournament ?? "";
+      if (code.startsWith("AUR-")) paid += 1;
+    }
+
+    // Delete all screenshots from DB
+    await sql`
+      update tournament_result_submissions
+      set image_data = null
+      where tournament_id = ${data.tournamentId}
+    `;
+
+    await sql`
+      update tournaments
+      set status = 'completed', updated_at = now()
+      where id = ${data.tournamentId}
+    `;
+    await audit(sql, context.userId, "tournament_complete_results", data.tournamentId, `paid=${paid}`);
+    return { ok: true as const, paid };
+  });
+
+export const submitTournamentResult = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown) => {
+    if (!isRecord(input) || typeof input.tournamentId !== "string") need("Tournament missing.");
+    const rank = Math.round(Number(input.rank ?? input.claimedRank));
+    if (!Number.isFinite(rank) || rank < 1 || rank > 256) need("Enter your finishing number (1–256).");
+    const image = cleanShot(input.image);
+    return { tournamentId: input.tournamentId, rank, image };
+  })
+  .handler(async ({ context, data }) => {
+    const sql = await getSql();
+    await assertActive(sql, context.userId);
+    await ensureTournamentResultTables(sql);
+
+    const t = await sql<{
+      status: string;
+      result_upload_opens_at: unknown;
+    }>`
+      select status, result_upload_opens_at from tournaments where id = ${data.tournamentId}
+    `;
+    if (!t[0]) need("Tournament not found.");
+    if (t[0].status !== "live") need("Results can only be uploaded while the tournament is live.");
+    const opensAt = t[0].result_upload_opens_at
+      ? new Date(String(t[0].result_upload_opens_at)).getTime()
+      : 0;
+    if (!opensAt || Date.now() < opensAt) {
+      need("Proof upload opens 10 minutes after the match goes live. Please wait.");
+    }
+
+    const seat = await sql<{ user_id: string }>`
+      select user_id from tournament_players
+      where tournament_id = ${data.tournamentId} and user_id = ${context.userId}
+    `;
+    if (!seat[0]) need("You are not registered in this tournament.");
+
+    const already = await sql<{ n: number }>`
+      select count(*)::int as n from tournament_result_submissions
+      where tournament_id = ${data.tournamentId} and user_id = ${context.userId}
+    `;
+    if ((already[0]?.n ?? 0) > 0) need("You already submitted your result.");
+
+    const id = crypto.randomUUID();
+    await sql`
+      insert into tournament_result_submissions (id, tournament_id, user_id, claimed_rank, image_data)
+      values (${id}, ${data.tournamentId}, ${context.userId}, ${data.rank}, ${data.image})
+    `;
+    return { ok: true as const };
+  });
+
+
+/* ===== Tournament teams (Duo / Squad invites) ===== */
+
+function teamSizeForFormat(format: string): number {
+  const f = format.toLowerCase();
+  if (f.includes("solo") || f.includes("1v1") || f.includes("1 v 1")) return 1;
+  if (f.includes("duo") || f.includes("2v2") || f.includes("2 v 2")) return 2;
+  if (f.includes("squad") || f.includes("4v4") || f.includes("4 v 4")) return 4;
+  if (f.includes("trio")) return 3;
+  return 4;
+}
+
+/** Minimum players required in a team for this format (Squad = 2, Duo = 2, Solo = 1). */
+function minTeamSizeForFormat(format: string): number {
+  const f = format.toLowerCase();
+  if (f.includes("solo") || f.includes("1v1") || f.includes("1 v 1")) return 1;
+  if (f.includes("duo") || f.includes("2v2") || f.includes("2 v 2")) return 2;
+  if (f.includes("squad") || f.includes("4v4") || f.includes("4 v 4")) return 2; // 2 required, +2 optional
+  if (f.includes("trio")) return 2;
+  return 2;
+}
+
+async function ensureTournamentTeamTables(sql: Sql) {
+  await sql`alter table tournament_players add column if not exists team_id text`;
+  await sql`alter table tournament_players add column if not exists is_captain boolean not null default false`;
+  await sql`alter table tournament_players add column if not exists team_name text`;
+  await sql`
+    create table if not exists tournament_team_invites (
+      id text primary key,
+      tournament_id text not null references tournaments (id) on delete cascade,
+      from_user_id text not null references profiles (user_id),
+      to_user_id text not null references profiles (user_id),
+      team_id text not null,
+      status text not null default 'pending',
+      created_at timestamptz not null default now(),
+      unique (tournament_id, to_user_id)
+    )
+  `;
+  await sql`
+    create table if not exists tournament_teams (
+      id text primary key,
+      tournament_id text not null references tournaments (id) on delete cascade,
+      name text not null default '',
+      captain_user_id text not null references profiles (user_id),
+      created_at timestamptz not null default now(),
+      unique (tournament_id, captain_user_id)
+    )
+  `;
+}
+
+export const inviteTournamentTeammate = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown) => {
+    if (!isRecord(input) || typeof input.tournamentId !== "string") need("Tournament missing.");
+    const uid = String(input.bgmiUid ?? input.uid ?? "").trim();
+    if (uid.length < 5 || uid.length > 20) need("Enter a valid BGMI UID.");
+    return { tournamentId: input.tournamentId, bgmiUid: uid };
+  })
+  .handler(async ({ context, data }) => {
+    const sql = await getSql();
+    await assertActive(sql, context.userId);
+    await ensureTournamentTeamTables(sql);
+
+    const cup = await sql<{ id: string; status: string; format: string; title: string }>`
+      select id, status, format, title from tournaments where id = ${data.tournamentId}
+    `;
+    if (!cup[0]) need("Tournament not found.");
+    if (cup[0].status !== "open") need("Invites only while registration is open.");
+    const maxTeam = teamSizeForFormat(cup[0].format);
+    if (maxTeam <= 1) need("This is a Solo tournament — no teammates.");
+
+    const me = await sql<{ team_id: string | null; is_captain: boolean; ign: string }>`
+      select team_id, is_captain, ign from tournament_players
+      where tournament_id = ${data.tournamentId} and user_id = ${context.userId}
+    `;
+    if (!me[0]) need("Register in this tournament first.");
+
+    const target = await sql<{ user_id: string; ign: string }>`
+      select user_id, ign from bgmi_profiles where bgmi_uid = ${data.bgmiUid} limit 1
+    `;
+    if (!target[0]) need("No Auric account found with that BGMI UID.");
+    if (target[0].user_id === context.userId) need("You cannot invite yourself.");
+
+    // Already registered in this cup?
+    const already = await sql<{ user_id: string; team_id: string | null }>`
+      select user_id, team_id from tournament_players
+      where tournament_id = ${data.tournamentId} and user_id = ${target[0].user_id}
+    `;
+    if (already[0]) need("That player is already registered in this tournament.");
+
+    let teamId = me[0].team_id;
+    if (!teamId) {
+      teamId = crypto.randomUUID();
+      await sql`
+        update tournament_players
+        set team_id = ${teamId}, is_captain = true
+        where tournament_id = ${data.tournamentId} and user_id = ${context.userId}
+      `;
+    }
+
+    const members = await sql<{ n: number }>`
+      select count(*)::int as n from tournament_players
+      where tournament_id = ${data.tournamentId} and team_id = ${teamId}
+    `;
+    const pending = await sql<{ n: number }>`
+      select count(*)::int as n from tournament_team_invites
+      where tournament_id = ${data.tournamentId} and team_id = ${teamId} and status = 'pending'
+    `;
+    if ((members[0]?.n ?? 0) + (pending[0]?.n ?? 0) >= maxTeam) {
+      need(`Team is full for this format (max ${maxTeam}).`);
+    }
+
+    const id = crypto.randomUUID();
+    try {
+      await sql`
+        insert into tournament_team_invites (id, tournament_id, from_user_id, to_user_id, team_id, status)
+        values (${id}, ${data.tournamentId}, ${context.userId}, ${target[0].user_id}, ${teamId}, 'pending')
+      `;
+    } catch {
+      need("Invite already pending for this player.");
+    }
+
+    const nid = `tourn-invite-${data.tournamentId}-${target[0].user_id}`;
+    await sql`
+      insert into notifications (id, user_id, title, body)
+      values (
+        ${nid},
+        ${target[0].user_id},
+        'Tournament team invite',
+        ${`${me[0].ign} invited you to team up in "${cup[0].title}". Open the tournament to accept and register.`}
+      )
+      on conflict (id) do update set title = excluded.title, body = excluded.body, read = false
+    `;
+    try {
+      const { pushToUser } = await import("@/lib/play/push.server");
+      await pushToUser(
+        sql,
+        target[0].user_id,
+        "Tournament team invite",
+        `${me[0].ign} invited you to "${cup[0].title}"`,
+        `/tournaments/${data.tournamentId}`,
+      );
+    } catch { /* optional */ }
+
+    return { ok: true as const, inviteId: id, toIgn: target[0].ign };
+  });
+
+export const respondTournamentInvite = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown) => {
+    if (!isRecord(input) || typeof input.inviteId !== "string") need("Invite missing.");
+    const action = String(input.action ?? "");
+    if (action !== "accept" && action !== "decline") need("Choose accept or decline.");
+    return { inviteId: input.inviteId, action: action as "accept" | "decline" };
+  })
+  .handler(async ({ context, data }) => {
+    const sql = await getSql();
+    await assertActive(sql, context.userId);
+    await ensureTournamentTeamTables(sql);
+
+    const inv = await sql<{
+      id: string;
+      tournament_id: string;
+      from_user_id: string;
+      to_user_id: string;
+      team_id: string;
+      status: string;
+    }>`
+      select id, tournament_id, from_user_id, to_user_id, team_id, status
+      from tournament_team_invites where id = ${data.inviteId}
+    `;
+    if (!inv[0] || inv[0].to_user_id !== context.userId) need("Invite not found.");
+    if (inv[0].status !== "pending") need("Invite is no longer pending.");
+
+    if (data.action === "decline") {
+      await sql`update tournament_team_invites set status = 'declined' where id = ${data.inviteId}`;
+      return { ok: true as const, action: "decline" as const };
+    }
+
+    const tournamentId = inv[0].tournament_id;
+    const teamId = inv[0].team_id;
+    const fromUserId = inv[0].from_user_id;
+
+    const cup = await sql<{ status: string; format: string; title: string; entry_fee: number; max_players: number }>`
+      select status, format, title, entry_fee, max_players from tournaments where id = ${tournamentId}
+    `;
+    if (!cup[0]) need("Tournament not found.");
+    if (cup[0].status !== "open") need("Registration is closed.");
+
+    const maxTeam = teamSizeForFormat(cup[0].format);
+    const members = await sql<{ n: number }>`
+      select count(*)::int as n from tournament_players
+      where tournament_id = ${tournamentId} and team_id = ${teamId}
+    `;
+    if ((members[0]?.n ?? 0) >= maxTeam) need("This team is already full.");
+
+    // Captain team name (if any)
+    const captain = await sql<{ ign: string; team_name: string | null }>`
+      select ign, team_name from tournament_players
+      where tournament_id = ${tournamentId} and user_id = ${fromUserId}
+    `;
+    const teamName = captain[0]?.team_name || "";
+    const captainIgn = captain[0]?.ign || "Player";
+
+    const bgmi = await sql<{ ign: string; bgmi_uid: string }>`
+      select ign, bgmi_uid from bgmi_profiles where user_id = ${context.userId}
+    `;
+    if (!bgmi[0]) need("Save your BGMI UID and name first.");
+
+    // Already registered?
+    const seat = await sql<{ user_id: string; team_id: string | null }>`
+      select user_id, team_id from tournament_players
+      where tournament_id = ${tournamentId} and user_id = ${context.userId}
+    `;
+
+    if (!seat[0]) {
+      // Register + charge entry fee + join team in one step
+      const fee = Number(cup[0].entry_fee);
+      const joinedCount = await sql<{ n: number }>`
+        select count(*)::int as n from tournament_players where tournament_id = ${tournamentId}
+      `;
+      if ((joinedCount[0]?.n ?? 0) >= Number(cup[0].max_players)) need("Tournament is full.");
+
+      if (fee > 0) {
+        const wallet = await sql<{ available_cents: number }>`
+          select available_cents from wallets where user_id = ${context.userId}
+        `;
+        if ((wallet[0]?.available_cents ?? 0) < fee) need("Not enough balance for the entry fee.");
+        await sql`
+          update wallets set available_cents = available_cents - ${fee}
+          where user_id = ${context.userId} and available_cents >= ${fee}
+        `;
+        const ledgerId = `${tournamentId}:${context.userId}:t-entry`;
+        await sql`
+          insert into ledger (id, user_id, kind, amount_cents, ref_type, ref_id, note, public_id, source)
+          values (
+            ${ledgerId}, ${context.userId}, 'debit', ${fee}, 'tournament_entry', ${tournamentId},
+            'Tournament entry (team invite)', auric_txn('AUR-T-'), 'tournament'
+          )
+          on conflict (id) do nothing
+        `;
+      }
+
+      await sql`
+        insert into tournament_players (tournament_id, user_id, ign, bgmi_uid, entry_fee_paid, team_id, is_captain, team_name)
+        values (
+          ${tournamentId}, ${context.userId}, ${bgmi[0].ign}, ${bgmi[0].bgmi_uid}, ${fee},
+          ${teamId}, false, ${teamName}
+        )
+        on conflict (tournament_id, user_id) do update
+          set team_id = ${teamId}, is_captain = false, team_name = ${teamName}
+      `;
+    } else {
+      // Already registered — just attach to the inviting team
+      await sql`
+        update tournament_players
+        set team_id = ${teamId}, is_captain = false, team_name = ${teamName}
+        where tournament_id = ${tournamentId} and user_id = ${context.userId}
+      `;
+    }
+
+    await sql`update tournament_team_invites set status = 'accepted' where id = ${data.inviteId}`;
+
+    // Notify the inviter
+    const nid = `tourn-invite-ok-${tournamentId}-${context.userId}`;
+    await sql`
+      insert into notifications (id, user_id, title, body)
+      values (
+        ${nid},
+        ${fromUserId},
+        'Teammate joined your squad',
+        ${`${bgmi[0].ign} accepted your invite and joined your team in "${cup[0].title}".`}
+      )
+      on conflict (id) do update set title = excluded.title, body = excluded.body, read = false
+    `;
+    try {
+      const { pushToUser } = await import("@/lib/play/push.server");
+      await pushToUser(
+        sql,
+        fromUserId,
+        "Teammate joined",
+        `${bgmi[0].ign} accepted your invite`,
+        `/tournaments/${tournamentId}`,
+      );
+    } catch { /* optional */ }
+
+    return {
+      ok: true as const,
+      action: "accept" as const,
+      tournamentId,
+      teamId,
+      registered: true as const,
+      message: `Joined ${captainIgn}'s team. Entry fee paid if required.`,
+    };
+  });
+
+export const listMyTournamentInvites = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown) => {
+    if (!isRecord(input) || typeof input.tournamentId !== "string") need("Tournament missing.");
+    return { tournamentId: input.tournamentId };
+  })
+  .handler(async ({ context, data }) => {
+    const sql = await getSql();
+    await ensureTournamentTeamTables(sql);
+    const rows = await sql<{
+      id: string;
+      from_user_id: string;
+      team_id: string;
+      status: string;
+      ign: string;
+    }>`
+      select i.id, i.from_user_id, i.team_id, i.status, coalesce(p.ign, 'Player') as ign
+      from tournament_team_invites i
+      left join tournament_players p on p.tournament_id = i.tournament_id and p.user_id = i.from_user_id
+      where i.tournament_id = ${data.tournamentId} and i.to_user_id = ${context.userId} and i.status = 'pending'
+    `;
+    return rows.map((r) => ({
+      id: r.id,
+      fromUserId: r.from_user_id,
+      fromIgn: r.ign,
+      teamId: r.team_id,
+      status: r.status,
+    }));
+  });
+
+
+export const setTournamentTeamName = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown) => {
+    if (!isRecord(input) || typeof input.tournamentId !== "string") need("Tournament missing.");
+    const name = String(input.teamName ?? input.name ?? "").trim().slice(0, 40);
+    return { tournamentId: input.tournamentId, teamName: name };
+  })
+  .handler(async ({ context, data }) => {
+    const sql = await getSql();
+    await assertActive(sql, context.userId);
+    await ensureTournamentTeamTables(sql);
+
+    const cup = await sql<{ status: string; format: string }>`
+      select status, format from tournaments where id = ${data.tournamentId}
+    `;
+    if (!cup[0]) need("Tournament not found.");
+    if (cup[0].status !== "open" && cup[0].status !== "live") need("Team name can only be set while open or live.");
+    if (teamSizeForFormat(cup[0].format) <= 1) need("Solo has no team name.");
+
+    const me = await sql<{ team_id: string | null; is_captain: boolean }>`
+      select team_id, coalesce(is_captain, false) as is_captain
+      from tournament_players
+      where tournament_id = ${data.tournamentId} and user_id = ${context.userId}
+    `;
+    if (!me[0]) need("Register first.");
+
+    let teamId = me[0].team_id;
+    if (!teamId) {
+      teamId = crypto.randomUUID();
+      await sql`
+        update tournament_players
+        set team_id = ${teamId}, is_captain = true
+        where tournament_id = ${data.tournamentId} and user_id = ${context.userId}
+      `;
+    }
+
+    // Only captain (or first member) sets name — allow any member to set for simplicity
+    await sql`
+      insert into tournament_teams (id, tournament_id, name, captain_user_id)
+      values (${teamId}, ${data.tournamentId}, ${data.teamName}, ${context.userId})
+      on conflict (tournament_id, captain_user_id) do update set name = excluded.name
+    `;
+    // Also store on all current team members for easy read
+    await sql`
+      update tournament_players
+      set team_name = ${data.teamName}, team_id = ${teamId}
+      where tournament_id = ${data.tournamentId} and (team_id = ${teamId} or user_id = ${context.userId})
+    `;
+    return { ok: true as const, teamName: data.teamName, teamId };
+  });
+
+
+/* ===== Daily / Monthly TDM match rewards ===== */
+
+export const getRewardProgress = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .handler(async ({ context }) => {
+    const sql = await getSql();
+    // Verified completed = settled match where user played
+    const daily = await sql<{ n: number }>`
+      select count(*)::int as n
+      from tdm_players p
+      join tdm_matches m on m.id = p.match_id
+      where p.user_id = ${context.userId}
+        and m.settled = true
+        and m.updated_at >= date_trunc('day', now())
+    `;
+    const monthly = await sql<{ n: number }>`
+      select count(*)::int as n
+      from tdm_players p
+      join tdm_matches m on m.id = p.match_id
+      where p.user_id = ${context.userId}
+        and m.settled = true
+        and m.updated_at >= date_trunc('month', now())
+    `;
+    // Claims table (create if needed)
+    await sql`
+      create table if not exists reward_claims (
+        id text primary key,
+        user_id text not null references profiles (user_id),
+        kind text not null,
+        period_key text not null,
+        amount_cents int not null default 0,
+        created_at timestamptz not null default now(),
+        unique (user_id, kind, period_key)
+      )
+    `;
+    const dayKey = new Date().toISOString().slice(0, 10);
+    const monthKey = new Date().toISOString().slice(0, 7);
+    const claims = await sql<{ kind: string; amount_cents: number }>`
+      select kind, amount_cents from reward_claims
+      where user_id = ${context.userId}
+        and ((kind like 'daily_%' and period_key = ${dayKey}) or (kind like 'monthly%' and period_key = ${monthKey}))
+    `;
+    const claimed = Object.fromEntries(claims.map((c) => [c.kind, Number(c.amount_cents)]));
+    return {
+      dailyCompleted: Number(daily[0]?.n ?? 0),
+      monthlyCompleted: Number(monthly[0]?.n ?? 0),
+      claimedDaily3: Boolean(claimed["daily_milestone_3"]),
+      claimedDaily15: Boolean(claimed["daily_milestone_15"]),
+      claimedDaily25: Boolean(claimed["daily_milestone_25"]),
+      claimedDailyRandom: Boolean(claimed["daily_random"]),
+      claimedMonthly: Boolean(claimed["monthly"]),
+      claimedAmounts: claimed,
+    };
+  });
+
+export const claimDailyReward = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown) => {
+    if (!isRecord(input)) need("Invalid claim.");
+    const kind = String(input.kind ?? "");
+    if (!["milestone_3", "milestone_15", "milestone_25", "random"].includes(kind)) {
+      need("Unknown reward kind.");
+    }
+    return { kind: kind as "milestone_3" | "milestone_15" | "milestone_25" | "random" };
+  })
+  .handler(async ({ context, data }) => {
+    const sql = await getSql();
+    await assertActive(sql, context.userId);
+    await sql`
+      create table if not exists reward_claims (
+        id text primary key,
+        user_id text not null references profiles (user_id),
+        kind text not null,
+        period_key text not null,
+        amount_cents int not null default 0,
+        created_at timestamptz not null default now(),
+        unique (user_id, kind, period_key)
+      )
+    `;
+    const dayKey = new Date().toISOString().slice(0, 10);
+    const countRows = await sql<{ n: number }>`
+      select count(*)::int as n
+      from tdm_players p
+      join tdm_matches m on m.id = p.match_id
+      where p.user_id = ${context.userId}
+        and m.settled = true
+        and m.updated_at >= date_trunc('day', now())
+    `;
+    const completed = Number(countRows[0]?.n ?? 0);
+    let amount = 0;
+    let claimKind = "";
+    if (data.kind === "milestone_3") {
+      if (completed < 3) need("Complete 3 Live TDM matches today first.");
+      amount = 1000;
+      claimKind = "daily_milestone_3";
+    } else if (data.kind === "milestone_15") {
+      if (completed < 15) need("Complete 15 Live TDM matches today first.");
+      amount = 3000;
+      claimKind = "daily_milestone_15";
+    } else if (data.kind === "milestone_25") {
+      if (completed < 25) need("Complete 25 Live TDM matches today first.");
+      amount = 5000;
+      claimKind = "daily_milestone_25";
+    } else {
+      if (completed < 1) need("Complete at least 1 Live TDM match today first.");
+      // random ₹5–₹25
+      amount = (5 + Math.floor(Math.random() * 21)) * 100;
+      claimKind = "daily_random";
+    }
+    const id = crypto.randomUUID();
+    try {
+      await sql`
+        insert into reward_claims (id, user_id, kind, period_key, amount_cents)
+        values (${id}, ${context.userId}, ${claimKind}, ${dayKey}, ${amount})
+      `;
+    } catch {
+      need("Already claimed this reward today.");
+    }
+    await sql`
+      update wallets set available_cents = available_cents + ${amount}
+      where user_id = ${context.userId}
+    `;
+    const ledgerId = `reward:${claimKind}:${dayKey}:${context.userId}`;
+    await sql`
+      insert into ledger (id, user_id, kind, amount_cents, ref_type, ref_id, note, public_id, source)
+      values (
+        ${ledgerId}, ${context.userId}, 'credit', ${amount}, 'reward', ${id},
+        ${`Daily reward ${claimKind}`}, auric_txn('AUR-R-'), 'reward'
+      )
+      on conflict (id) do nothing
+    `;
+    return { ok: true as const, amountCents: amount };
+  });
+
+export const claimMonthlyReward = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .handler(async ({ context }) => {
+    const sql = await getSql();
+    await assertActive(sql, context.userId);
+    await sql`
+      create table if not exists reward_claims (
+        id text primary key,
+        user_id text not null references profiles (user_id),
+        kind text not null,
+        period_key text not null,
+        amount_cents int not null default 0,
+        created_at timestamptz not null default now(),
+        unique (user_id, kind, period_key)
+      )
+    `;
+    const monthKey = new Date().toISOString().slice(0, 7);
+    const countRows = await sql<{ n: number }>`
+      select count(*)::int as n
+      from tdm_players p
+      join tdm_matches m on m.id = p.match_id
+      where p.user_id = ${context.userId}
+        and m.settled = true
+        and m.updated_at >= date_trunc('month', now())
+    `;
+    const completed = Number(countRows[0]?.n ?? 0);
+    if (completed < 300) need("Need at least 300 verified Live TDM matches this month.");
+    let amount = 0;
+    if (completed >= 1000) amount = 50000;
+    else if (completed >= 700) amount = 30000;
+    else if (completed >= 500) amount = (200 + Math.floor(Math.random() * 101)) * 100;
+    else amount = (100 + Math.floor(Math.random() * 51)) * 100;
+
+    const id = crypto.randomUUID();
+    try {
+      await sql`
+        insert into reward_claims (id, user_id, kind, period_key, amount_cents)
+        values (${id}, ${context.userId}, 'monthly', ${monthKey}, ${amount})
+      `;
+    } catch {
+      need("Monthly reward already claimed this month.");
+    }
+    await sql`
+      update wallets set available_cents = available_cents + ${amount}
+      where user_id = ${context.userId}
+    `;
+    const ledgerId = `reward:monthly:${monthKey}:${context.userId}`;
+    await sql`
+      insert into ledger (id, user_id, kind, amount_cents, ref_type, ref_id, note, public_id, source)
+      values (
+        ${ledgerId}, ${context.userId}, 'credit', ${amount}, 'reward', ${id},
+        'Monthly challenge reward', auric_txn('AUR-R-'), 'reward'
+      )
+      on conflict (id) do nothing
+    `;
+    return { ok: true as const, amountCents: amount };
   });

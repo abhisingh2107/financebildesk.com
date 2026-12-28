@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { Briefcase, Calendar, ChevronRight, Crown, Flame, Trophy, Users, Wallet, Zap } from "lucide-react";
+import { Briefcase, Calendar, ChevronRight, Crown, Flame, Gift, Trophy, Users, Wallet, Zap } from "lucide-react";
 import type { ReactNode } from "react";
 
 export type HomeMatch = {
@@ -38,6 +38,7 @@ export function HomeStage({
 }) {
   return (
     <div className="space-y-5">
+      {/* Hero */}
       <section className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#0b1f3a] via-[#12325a] to-[#0a1628] px-5 py-6 text-white shadow-sm">
         <div className="pointer-events-none absolute -right-6 -top-8 h-36 w-36 rounded-full bg-yellow-400/20 blur-2xl" />
         <div className="pointer-events-none absolute bottom-0 right-0 h-28 w-40 rounded-tl-[4rem] bg-yellow-400/90" />
@@ -57,6 +58,7 @@ export function HomeStage({
         </div>
       </section>
 
+      {/* Play with Champ */}
       <Link
         to={champHref}
         className="flex items-center gap-3 overflow-hidden rounded-3xl bg-[#0b1f3a] p-4 text-white shadow-sm transition hover:brightness-110"
@@ -73,6 +75,7 @@ export function HomeStage({
         <span className="hidden shrink-0 rounded-full bg-yellow-400 px-3 py-2 text-xs font-semibold text-[#0b1f3a] sm:inline">Play now</span>
       </Link>
 
+      {/* BGMI Tournament */}
       <section>
         <div className="mb-3 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -91,6 +94,7 @@ export function HomeStage({
         </div>
       </section>
 
+      {/* Work Section — same as before */}
       <section>
         <div className="mb-3 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -139,11 +143,12 @@ export function HomeStage({
           </Link>
         </div>
 
+        {/* Earn Rewards → Daily + Monthly rewards page (NOT work) */}
         <Link
-          to={workHref}
+          to="/rewards"
           className="mt-3 flex min-h-12 items-center justify-center gap-2 rounded-full bg-yellow-400 px-4 text-sm font-semibold text-ink shadow-sm transition hover:brightness-95"
         >
-          <Zap className="size-4" />
+          <Gift className="size-4" />
           Earn Rewards
           <ChevronRight className="size-4" />
         </Link>

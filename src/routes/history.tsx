@@ -111,7 +111,18 @@ function HistoryPage() {
           <p className="mt-1 text-sm text-muted">Cups and classic squad registrations.</p>
           <div className="mt-3 space-y-2">
             {!data?.cups.length ? <p className="text-sm text-muted">No tournament registrations yet.</p> : null}
-            {data?.cups.map((row) => (
+            {data?.cups.map((row) => {
+              const review = (row as any).reviewStatus as string | null;
+              const rank = (row as any).claimedRank as number | null;
+              const prize = (row as any).prizeCents as number | null;
+              let badge = "Registered";
+              if (prize) badge = `Won · ${inr(prize)}`;
+              else if (review === "approved") badge = rank ? `Rank #${rank} verified` : "Verified";
+              else if (review === "rejected") badge = "Rejected";
+              else if (rank) badge = `Claimed #${rank}`;
+              else if (row.status === "completed") badge = "Completed";
+              else if (row.status === "live") badge = "Live";
+              return (
               <Link
                 key={row.id + row.at}
                 to="/tournaments/$tournamentId"
@@ -127,13 +138,21 @@ function HistoryPage() {
                     {row.entryCents ? (
                       <p className="mt-0.5 text-xs text-muted">Entry {inr(row.entryCents)}</p>
                     ) : null}
+                    {rank ? (
+                      <p className="mt-0.5 text-xs text-muted">
+                        Your rank #{rank}
+                        {review === "approved" ? " · owner approved" : review === "rejected" ? " · rejected" : " · pending review"}
+                      </p>
+                    ) : null}
                   </div>
-                  <span className="shrink-0 rounded-full bg-paper px-2.5 py-1 text-[11px] font-medium text-muted">
-                    Registered
+                  <span className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-medium ${
+                    prize ? "bg-pine/15 text-pine" : review === "rejected" ? "bg-red-100 text-red-700" : "bg-paper text-muted"
+                  }`}>
+                    {badge}
                   </span>
                 </div>
               </Link>
-            ))}
+            );})}
           </div>
         </section>
       ) : null}

@@ -19,6 +19,7 @@ import { Route as NotificationsRouteImport } from './routes/notifications'
 import { Route as ProfileRouteImport } from './routes/profile'
 import { Route as QrRouteImport } from './routes/qr'
 import { Route as ReviewsRouteImport } from './routes/reviews'
+import { Route as RewardsRouteImport } from './routes/rewards'
 import { Route as RulesRouteImport } from './routes/rules'
 import { Route as SupportRouteImport } from './routes/support'
 import { Route as WalletRouteImport } from './routes/wallet'
@@ -97,6 +98,11 @@ const QrRoute = QrRouteImport.update({
 const ReviewsRoute = ReviewsRouteImport.update({
   id: '/reviews',
   path: '/reviews',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const RewardsRoute = RewardsRouteImport.update({
+  id: '/rewards',
+  path: '/rewards',
   getParentRoute: () => rootRouteImport,
 } as any)
 const RulesRoute = RulesRouteImport.update({
@@ -256,6 +262,7 @@ export interface FileRoutesByFullPath {
   '/profile': typeof ProfileRoute
   '/qr': typeof QrRoute
   '/reviews': typeof ReviewsRoute
+  '/rewards': typeof RewardsRoute
   '/rules': typeof RulesRoute
   '/support': typeof SupportRoute
   '/wallet': typeof WalletRoute
@@ -296,6 +303,7 @@ export interface FileRoutesByTo {
   '/profile': typeof ProfileRoute
   '/qr': typeof QrRoute
   '/reviews': typeof ReviewsRoute
+  '/rewards': typeof RewardsRoute
   '/rules': typeof RulesRoute
   '/support': typeof SupportRoute
   '/wallet': typeof WalletRoute
@@ -338,6 +346,7 @@ export interface FileRoutesById {
   '/profile': typeof ProfileRoute
   '/qr': typeof QrRoute
   '/reviews': typeof ReviewsRoute
+  '/rewards': typeof RewardsRoute
   '/rules': typeof RulesRoute
   '/support': typeof SupportRoute
   '/wallet': typeof WalletRoute
@@ -381,6 +390,7 @@ export interface FileRouteTypes {
     | '/profile'
     | '/qr'
     | '/reviews'
+    | '/rewards'
     | '/rules'
     | '/support'
     | '/wallet'
@@ -421,6 +431,7 @@ export interface FileRouteTypes {
     | '/profile'
     | '/qr'
     | '/reviews'
+    | '/rewards'
     | '/rules'
     | '/support'
     | '/wallet'
@@ -462,6 +473,7 @@ export interface FileRouteTypes {
     | '/profile'
     | '/qr'
     | '/reviews'
+    | '/rewards'
     | '/rules'
     | '/support'
     | '/wallet'
@@ -504,6 +516,7 @@ export interface RootRouteChildren {
   ProfileRoute: typeof ProfileRoute
   QrRoute: typeof QrRoute
   ReviewsRoute: typeof ReviewsRoute
+  RewardsRoute: typeof RewardsRoute
   RulesRoute: typeof RulesRoute
   SupportRoute: typeof SupportRoute
   WalletRoute: typeof WalletRoute
@@ -587,6 +600,13 @@ declare module '@tanstack/react-router' {
       path: '/reviews'
       fullPath: '/reviews'
       preLoaderRoute: typeof ReviewsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/rewards': {
+      id: '/rewards'
+      path: '/rewards'
+      fullPath: '/rewards'
+      preLoaderRoute: typeof RewardsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/rules': {
@@ -850,6 +870,7 @@ const rootRouteChildren: RootRouteChildren = {
   ProfileRoute: ProfileRoute,
   QrRoute: QrRoute,
   ReviewsRoute: ReviewsRoute,
+  RewardsRoute: RewardsRoute,
   RulesRoute: RulesRoute,
   SupportRoute: SupportRoute,
   WalletRoute: WalletRoute,

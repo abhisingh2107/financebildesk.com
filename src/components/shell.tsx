@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useRouterState } from "@tanstack/react-router";
 import {
-  Banknote, Bell, CircleUser, Flag, House, Inbox, LayoutDashboard, ListChecks, Menu,
+  Banknote, Bell, CircleUser, Flag, Gift, House, Inbox, LayoutDashboard, ListChecks, Menu,
   ScrollText, Settings, Shield, Smartphone, Swords, Trophy, Users, Wallet, X,
   type LucideIcon,
 } from "lucide-react";
@@ -33,6 +33,7 @@ const bottomNav: { href: string; label: string; icon: LucideIcon }[] = [
 const menuNav: { href: string; label: string; icon: LucideIcon }[] = [
   { href: "/", label: "Home", icon: House },
   { href: "/tournaments", label: "Tournaments", icon: Trophy },
+  { href: "/rewards", label: "Rewards", icon: Gift },
   { href: "/work", label: "Work", icon: ListChecks },
   { href: "/wallet", label: "Wallet", icon: Wallet },
   { href: "/rules", label: "Rules", icon: ScrollText },
