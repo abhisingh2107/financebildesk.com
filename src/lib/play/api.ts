@@ -220,7 +220,7 @@ async function rosterLine(sql: Sql, matchId: string) {
 }
 
 
-/** App-level TDM timeouts (3 min lobby, 3 min cancel agree) — works even if SQL fn is old. */
+/** App-level TDM timeouts — lobby, cancel-agree, and first-Win 5‑minute opponent timeout. */
 async function resolveTdmTimeoutsApp(sql: Sql) {
   try {
     await sql`alter table tdm_matches add column if not exists cancel_requested_at timestamptz`;
@@ -256,6 +256,78 @@ async function resolveTdmTimeoutsApp(sql: Sql) {
       try {
         await sql`select tdm_refund_match(${row.id}, ${"Cancel request timed out — auto refund both"}, ${null})`;
       } catch { /* continue */ }
+    }
+  } catch { /* ignore */ }
+
+  // First player claimed WIN + only one result + 5 min passed → auto-win for that player.
+  // Second player silence after the first Win claim must not leave the match stuck.
+  try {
+    // Two results already in → staff / auto-review path
+    await sql`
+      update tdm_matches m
+      set status = 'UNDER_ADMIN_REVIEW', updated_at = now()
+      where m.status = 'WAITING_FOR_SCREENSHOT'
+        and m.settled = false
+        and (select count(*) from tdm_screenshots s where s.match_id = m.id) >= 2
+        and (select count(*) from tdm_players p where p.match_id = m.id and p.result_claim is not null) >= 2
+    `;
+
+    const expired = await sql<{ id: string; first_user: string; first_claim: string }>`
+      select m.id,
+        (select s.user_id from tdm_screenshots s where s.match_id = m.id order by s.submitted_at asc, s.id asc limit 1) as first_user,
+        (select s.claim from tdm_screenshots s where s.match_id = m.id order by s.submitted_at asc, s.id asc limit 1) as first_claim
+      from tdm_matches m
+      where m.settled = false
+        and m.status in ('WAITING_FOR_SCREENSHOT', 'IN_PROGRESS')
+        and m.screenshot_deadline is not null
+        and m.screenshot_deadline <= now()
+        and (select count(*) from tdm_screenshots s where s.match_id = m.id) = 1
+        and (select count(*) from tdm_players p where p.match_id = m.id and p.result_claim is not null) = 1
+      limit 30
+    `;
+    for (const row of expired) {
+      if (!row.first_user) continue;
+      if (row.first_claim === "win") {
+        try {
+          const paid = await sql<{ tdm_settle_winner: string }>`
+            select tdm_settle_winner(
+              ${row.id},
+              ${row.first_user},
+              ${"Opponent did not respond within five minutes after the first Win claim."},
+              ${"system"},
+              ${"auto_timeout"},
+              array['WAITING_FOR_SCREENSHOT', 'IN_PROGRESS']::text[]
+            ) as tdm_settle_winner
+          `;
+          if (paid[0]?.tdm_settle_winner === "ok") {
+            const loser = await sql<{ user_id: string }>`
+              select user_id from tdm_players where match_id = ${row.id} and user_id <> ${row.first_user}
+            `;
+            for (const L of loser) {
+              const nid = `${row.id}-lose-timeout`;
+              await sql`
+                insert into notifications (id, user_id, title, body)
+                values (
+                  ${nid},
+                  ${L.user_id},
+                  ${"Match result declared"},
+                  ${"You did not respond within 5 minutes after your opponent claimed WIN. They were awarded the win."}
+                )
+                on conflict (id) do nothing
+              `;
+            }
+          }
+        } catch { /* continue */ }
+      } else {
+        // First claim was not_win / draw and opponent never answered → staff
+        try {
+          await sql`
+            update tdm_matches
+            set status = 'UNDER_ADMIN_REVIEW', updated_at = now()
+            where id = ${row.id} and settled = false
+          `;
+        } catch { /* continue */ }
+      }
     }
   } catch { /* ignore */ }
 }
