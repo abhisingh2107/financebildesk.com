@@ -279,6 +279,16 @@ function WalletPage() {
       ) : null}
 
       {tab === "withdraw" ? (
+
+          {(desk.wallet?.wagerRemainingCents ?? 0) > 0 ? (
+            <div className="mb-4 rounded-3xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+              <p className="font-semibold">Bonus wager remaining</p>
+              <p className="mt-1">
+                You still need to play through <strong>{inr(desk.wallet.wagerRemainingCents)}</strong> (entry fees on TDM / tournaments count).
+                Withdrawals stay locked until this hits ₹0.
+              </p>
+            </div>
+          ) : null}
         <div className="mt-5 space-y-6">
           <form className="space-y-4 rounded-3xl border border-line bg-card p-5" onSubmit={onWithdraw}>
             <h2 className="font-display text-2xl">Withdraw</h2>
@@ -320,7 +330,7 @@ function WalletPage() {
                 </Field>
               </div>
             )}
-            <Button type="submit" disabled={busy || desk.status !== "active" || desk.settings.maintenanceMode}>
+            <Button type="submit" disabled={busy || desk.status !== "active" || desk.settings.maintenanceMode || (desk.wallet?.wagerRemainingCents ?? 0) > 0}>
               {busy ? "Reserving…" : "Submit withdrawal"}
             </Button>
           </form>

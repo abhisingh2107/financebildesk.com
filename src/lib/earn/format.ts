@@ -1,17 +1,11 @@
-export type CategoryId = "calling" | "app" | "review" | "qr";
+export type CategoryId = "app" | "review" | "yt" | "campaign";
 
 export const CATEGORIES: {
   id: CategoryId;
   label: string;
   blurb: string;
-  href: "/calling" | "/apps" | "/reviews" | "/qr";
+  href: "/apps" | "/reviews" | "/yt" | "/campaign";
 }[] = [
-  {
-    id: "calling",
-    label: "Calling jobs",
-    blurb: "Dial, confirm, write down what they said.",
-    href: "/calling",
-  },
   {
     id: "app",
     label: "App tasks",
@@ -25,10 +19,16 @@ export const CATEGORIES: {
     href: "/reviews",
   },
   {
-    id: "qr",
-    label: "QR work",
-    blurb: "Download the sheet, show it was used.",
-    href: "/qr",
+    id: "yt",
+    label: "YT Work",
+    blurb: "Watch the YouTube video (2–3 min) and submit proof.",
+    href: "/yt",
+  },
+  {
+    id: "campaign",
+    label: "Campaign Work",
+    blurb: "Open campaign links, fill the form, upload 2 proof screenshots.",
+    href: "/campaign",
   },
 ];
 

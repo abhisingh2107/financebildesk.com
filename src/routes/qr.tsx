@@ -1,5 +1,7 @@
-import { createFileRoute, Navigate } from "@tanstack/react-router";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 
 export const Route = createFileRoute("/qr")({
-  component: () => <Navigate to="/work" />,
+  beforeLoad: () => {
+    throw redirect({ to: "/work" });
+  },
 });

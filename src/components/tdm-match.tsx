@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { errText, fileToImage, formatWhenTime, inr } from "@/lib/earn/format";
 import {
   adminDecide, adminRefund, adminSetRoom, confirmJoined, getMatch, notifyAdmin, notifyOpponent,
-  requestCancel, setRoomChoice, setSlide, submitCheatReport, submitResult, submitRoom, type MatchView,
+  rejectCancel, requestCancel, setRoomChoice, setSlide, submitCheatReport, submitResult, submitRoom, type MatchView,
 } from "@/lib/play/api";
 import { MatchChat } from "./match-chat";
 import { useDesk } from "./shell";
@@ -430,9 +430,60 @@ function MatchBody({ view, onChange }: { view: MatchView; onChange: () => void }
         </section>
       ) : null}
 
-      {me && !view.settled && ["WAITING_FOR_PLAYER", "WAITING_FOR_ROOM", "WAITING_FOR_ROOM_JOINED"].includes(view.status) ? (
-        <Button type="button" variant="quiet" disabled={busy} onClick={() => void run(() => requestCancel({ data: { matchId: view.id } }), view.cancelRequestedBy && view.cancelRequestedBy !== view.yourUserId ? "Match cancelled and refunded" : "Cancel requested")}>
-          {view.cancelRequestedBy && view.cancelRequestedBy !== view.yourUserId ? "Agree to cancel" : "Request cancel"}
+      {!view.settled && view.status === "WAITING_FOR_PLAYER" && view.lobbyExpiresAt ? (
+        <LobbyCountdown expiresAt={view.lobbyExpiresAt} serverNow={view.serverNow} onExpire={onChange} />
+      ) : null}
+
+      {me && !view.settled && view.cancelRequestedBy ? (
+        <section className="rounded-3xl border border-amber-300 bg-amber-50 p-5">
+          <h2 className="font-display text-2xl">Cancel request</h2>
+          <p className="mt-1 text-sm text-muted">
+            {view.cancelRequestedBy === view.yourUserId
+              ? "You asked to cancel. Waiting for the other player to agree or reject (3 min)."
+              : "Opponent asked to cancel. Agree or reject within 3 minutes, or the match auto-cancels and both get a refund."}
+          </p>
+          {view.cancelRequestedAt ? (
+            <CancelCountdown expiresAt={new Date(new Date(view.cancelRequestedAt).getTime() + 3 * 60 * 1000).toISOString()} serverNow={view.serverNow} onExpire={onChange} />
+          ) : null}
+          {view.cancelRequestedBy !== view.yourUserId ? (
+            <div className="mt-3 flex flex-wrap gap-2">
+              <Button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  void run(() => requestCancel({ data: { matchId: view.id } }), "Match cancelled and refunded")
+                }
+              >
+                Agree to cancel
+              </Button>
+              <Button
+                type="button"
+                variant="quiet"
+                disabled={busy}
+                onClick={() =>
+                  void run(() => rejectCancel({ data: { matchId: view.id } }), "Cancel rejected — match continues")
+                }
+              >
+                Reject cancel
+              </Button>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+
+      {me && !view.settled && !view.cancelRequestedBy && ["WAITING_FOR_PLAYER", "WAITING_FOR_ROOM", "WAITING_FOR_ROOM_JOINED"].includes(view.status) ? (
+        <Button
+          type="button"
+          variant="quiet"
+          disabled={busy}
+          onClick={() =>
+            void run(
+              () => requestCancel({ data: { matchId: view.id } }),
+              view.players.length < 2 ? "Match cancelled and refunded" : "Cancel requested — waiting for opponent",
+            )
+          }
+        >
+          {view.players.length < 2 ? "Cancel match (get refund)" : "Request cancel"}
         </Button>
       ) : null}
 
@@ -448,6 +499,75 @@ function MatchBody({ view, onChange }: { view: MatchView; onChange: () => void }
         </section>
       ) : null}
     </div>
+  );
+}
+
+
+
+function LobbyCountdown({
+  expiresAt,
+  serverNow,
+  onExpire,
+}: {
+  expiresAt: string;
+  serverNow: string;
+  onExpire: () => void;
+}) {
+  const skew = Date.now() - new Date(serverNow).getTime();
+  const [left, setLeft] = useState(() => Math.max(0, new Date(expiresAt).getTime() - (Date.now() - skew)));
+  useEffect(() => {
+    const t = setInterval(() => {
+      const ms = Math.max(0, new Date(expiresAt).getTime() - (Date.now() - skew));
+      setLeft(ms);
+      if (ms <= 0) {
+        clearInterval(t);
+        onExpire();
+      }
+    }, 250);
+    return () => clearInterval(t);
+  }, [expiresAt, skew, onExpire]);
+  const sec = Math.ceil(left / 1000);
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return (
+    <section className="rounded-3xl border border-line bg-card p-5">
+      <p className="text-sm font-semibold text-ink">Waiting for opponent</p>
+      <p className="mt-1 text-sm text-muted">
+        If nobody joins in <span className="font-semibold tabular-nums">{m}:{String(s).padStart(2, "0")}</span>, this match cancels and your entry is refunded.
+      </p>
+    </section>
+  );
+}
+
+function CancelCountdown({
+  expiresAt,
+  serverNow,
+  onExpire,
+}: {
+  expiresAt: string;
+  serverNow: string;
+  onExpire: () => void;
+}) {
+  const skew = Date.now() - new Date(serverNow).getTime();
+  const [left, setLeft] = useState(() => Math.max(0, new Date(expiresAt).getTime() - (Date.now() - skew)));
+  useEffect(() => {
+    const t = setInterval(() => {
+      const ms = Math.max(0, new Date(expiresAt).getTime() - (Date.now() - skew));
+      setLeft(ms);
+      if (ms <= 0) {
+        clearInterval(t);
+        onExpire();
+      }
+    }, 250);
+    return () => clearInterval(t);
+  }, [expiresAt, skew, onExpire]);
+  const sec = Math.ceil(left / 1000);
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return (
+    <p className="mt-2 text-sm font-semibold tabular-nums text-copper">
+      Auto-cancel in {m}:{String(s).padStart(2, "0")}
+    </p>
   );
 }
 

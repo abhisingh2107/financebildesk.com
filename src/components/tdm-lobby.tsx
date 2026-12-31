@@ -7,7 +7,7 @@ import { acceptRules, createMatch, getLobby, getPlayState, joinMatch } from "@/l
 import { useDesk } from "./shell";
 import { Button, PageHead } from "./ui";
 
-const STAKES = [50, 100, 250, 500];
+const STAKES = [20, 30, 50, 100, 250, 500];
 
 export function TdmLobby() {
   const desk = useDesk();
@@ -15,7 +15,7 @@ export function TdmLobby() {
   const queryClient = useQueryClient();
   const play = useQuery({ queryKey: ["play", desk.userId], queryFn: () => getPlayState() });
   const lobby = useQuery({ queryKey: ["lobby", desk.userId], queryFn: () => getLobby(), refetchInterval: 5000 });
-  const [fee, setFee] = useState(100);
+  const [fee, setFee] = useState(20);
   const [accepted, setAccepted] = useState(false);
   const [busy, setBusy] = useState(false);
   const rulesOk = play.data?.rulesAccepted || accepted;

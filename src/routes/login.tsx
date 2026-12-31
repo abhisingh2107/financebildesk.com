@@ -22,6 +22,7 @@ function LoginPage() {
       ? "up"
       : "in";
   const [mode, setMode] = useState<Mode>(initialMode);
+  const [refCode, setRefCode] = useState("");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -59,6 +60,26 @@ function LoginPage() {
         if (result.error) {
           setNote(result.error.message ?? "Could not create the account.");
           return;
+        }
+        if (refCode.trim()) {
+          try {
+            sessionStorage.setItem("auric_pending_ref", refCode.trim().toUpperCase());
+          } catch {
+            /* ignore */
+          }
+          try {
+            const { getMe } = await import("@/lib/earn/api");
+            await getMe();
+            const { applyReferralCode } = await import("@/lib/play/api");
+            await applyReferralCode({ data: { code: refCode.trim() } });
+            sessionStorage.removeItem("auric_pending_ref");
+          } catch (error) {
+            const msg = errText(error);
+            if (/not found|own code|already applied|valid referral/i.test(msg)) {
+              try { sessionStorage.removeItem("auric_pending_ref"); } catch { /* ignore */ }
+              setNote(msg);
+            }
+          }
         }
       } else {
         const result = await authClient.signIn.email({ email, password, callbackURL: "/" });
@@ -204,6 +225,16 @@ function LoginPage() {
               </Field>
             ) : null}
             {mode === "up" ? (
+              <Field label="Referral code (optional)" hint="Friend's code — both get ₹10 after 2 completed TDM matches.">
+                <TextInput
+                  value={refCode}
+                  onChange={(e) => setRefCode(e.target.value.toUpperCase())}
+                  placeholder="e.g. AURXXXX"
+                  autoComplete="off"
+                />
+              </Field>
+            ) : null}
+            {mode === "up" ? (
               <label className="flex items-start gap-3 rounded-2xl border border-line bg-white px-3 py-3 text-sm text-ink">
                 <input
                   type="checkbox"
@@ -254,6 +285,9 @@ function LoginPage() {
                   className="w-full !min-h-12 !rounded-full"
                   disabled={busy}
                   onClick={() => {
+                    if (mode === "up" && refCode.trim()) {
+                      try { sessionStorage.setItem("auric_pending_ref", refCode.trim().toUpperCase()); } catch { /* ignore */ }
+                    }
                     setBusy(true);
                     void signIn(provider.providerId, { callbackURL: "/" }).catch((error) => {
                       toast.error(errText(error));

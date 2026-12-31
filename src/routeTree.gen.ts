@@ -13,6 +13,7 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as AdminRouteImport } from './routes/admin'
 import { Route as AppsRouteImport } from './routes/apps'
 import { Route as CallingRouteImport } from './routes/calling'
+import { Route as CampaignRouteImport } from './routes/campaign'
 import { Route as HistoryRouteImport } from './routes/history'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as NotificationsRouteImport } from './routes/notifications'
@@ -23,6 +24,7 @@ import { Route as RewardsRouteImport } from './routes/rewards'
 import { Route as RulesRouteImport } from './routes/rules'
 import { Route as SupportRouteImport } from './routes/support'
 import { Route as WalletRouteImport } from './routes/wallet'
+import { Route as YtRouteImport } from './routes/yt'
 import { Route as AdminIndexRouteImport } from './routes/admin.index'
 import { Route as AdminAdminsRouteImport } from './routes/admin.admins'
 import { Route as AdminAlertsRouteImport } from './routes/admin.alerts'
@@ -68,6 +70,11 @@ const AppsRoute = AppsRouteImport.update({
 const CallingRoute = CallingRouteImport.update({
   id: '/calling',
   path: '/calling',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const CampaignRoute = CampaignRouteImport.update({
+  id: '/campaign',
+  path: '/campaign',
   getParentRoute: () => rootRouteImport,
 } as any)
 const HistoryRoute = HistoryRouteImport.update({
@@ -118,6 +125,11 @@ const SupportRoute = SupportRouteImport.update({
 const WalletRoute = WalletRouteImport.update({
   id: '/wallet',
   path: '/wallet',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const YtRoute = YtRouteImport.update({
+  id: '/yt',
+  path: '/yt',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AdminIndexRoute = AdminIndexRouteImport.update({
@@ -256,6 +268,7 @@ export interface FileRoutesByFullPath {
   '/admin': typeof AdminRouteWithChildren
   '/apps': typeof AppsRoute
   '/calling': typeof CallingRoute
+  '/campaign': typeof CampaignRoute
   '/history': typeof HistoryRoute
   '/login': typeof LoginRoute
   '/notifications': typeof NotificationsRoute
@@ -266,6 +279,7 @@ export interface FileRoutesByFullPath {
   '/rules': typeof RulesRoute
   '/support': typeof SupportRoute
   '/wallet': typeof WalletRoute
+  '/yt': typeof YtRoute
   '/admin/admins': typeof AdminAdminsRoute
   '/admin/alerts': typeof AdminAlertsRoute
   '/admin/bgmi': typeof AdminBgmiRoute
@@ -297,6 +311,7 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/apps': typeof AppsRoute
   '/calling': typeof CallingRoute
+  '/campaign': typeof CampaignRoute
   '/history': typeof HistoryRoute
   '/login': typeof LoginRoute
   '/notifications': typeof NotificationsRoute
@@ -307,6 +322,7 @@ export interface FileRoutesByTo {
   '/rules': typeof RulesRoute
   '/support': typeof SupportRoute
   '/wallet': typeof WalletRoute
+  '/yt': typeof YtRoute
   '/admin/admins': typeof AdminAdminsRoute
   '/admin/alerts': typeof AdminAlertsRoute
   '/admin/bgmi': typeof AdminBgmiRoute
@@ -340,6 +356,7 @@ export interface FileRoutesById {
   '/admin': typeof AdminRouteWithChildren
   '/apps': typeof AppsRoute
   '/calling': typeof CallingRoute
+  '/campaign': typeof CampaignRoute
   '/history': typeof HistoryRoute
   '/login': typeof LoginRoute
   '/notifications': typeof NotificationsRoute
@@ -350,6 +367,7 @@ export interface FileRoutesById {
   '/rules': typeof RulesRoute
   '/support': typeof SupportRoute
   '/wallet': typeof WalletRoute
+  '/yt': typeof YtRoute
   '/admin/admins': typeof AdminAdminsRoute
   '/admin/alerts': typeof AdminAlertsRoute
   '/admin/bgmi': typeof AdminBgmiRoute
@@ -384,6 +402,7 @@ export interface FileRouteTypes {
     | '/admin'
     | '/apps'
     | '/calling'
+    | '/campaign'
     | '/history'
     | '/login'
     | '/notifications'
@@ -394,6 +413,7 @@ export interface FileRouteTypes {
     | '/rules'
     | '/support'
     | '/wallet'
+    | '/yt'
     | '/admin/admins'
     | '/admin/alerts'
     | '/admin/bgmi'
@@ -425,6 +445,7 @@ export interface FileRouteTypes {
     | '/'
     | '/apps'
     | '/calling'
+    | '/campaign'
     | '/history'
     | '/login'
     | '/notifications'
@@ -435,6 +456,7 @@ export interface FileRouteTypes {
     | '/rules'
     | '/support'
     | '/wallet'
+    | '/yt'
     | '/admin/admins'
     | '/admin/alerts'
     | '/admin/bgmi'
@@ -467,6 +489,7 @@ export interface FileRouteTypes {
     | '/admin'
     | '/apps'
     | '/calling'
+    | '/campaign'
     | '/history'
     | '/login'
     | '/notifications'
@@ -477,6 +500,7 @@ export interface FileRouteTypes {
     | '/rules'
     | '/support'
     | '/wallet'
+    | '/yt'
     | '/admin/admins'
     | '/admin/alerts'
     | '/admin/bgmi'
@@ -510,6 +534,7 @@ export interface RootRouteChildren {
   AdminRoute: typeof AdminRouteWithChildren
   AppsRoute: typeof AppsRoute
   CallingRoute: typeof CallingRoute
+  CampaignRoute: typeof CampaignRoute
   HistoryRoute: typeof HistoryRoute
   LoginRoute: typeof LoginRoute
   NotificationsRoute: typeof NotificationsRoute
@@ -520,6 +545,7 @@ export interface RootRouteChildren {
   RulesRoute: typeof RulesRoute
   SupportRoute: typeof SupportRoute
   WalletRoute: typeof WalletRoute
+  YtRoute: typeof YtRoute
   TdmMatchIdRoute: typeof TdmMatchIdRoute
   TournamentsTournamentIdRoute: typeof TournamentsTournamentIdRoute
   WorkTaskIdRoute: typeof WorkTaskIdRoute
@@ -558,6 +584,13 @@ declare module '@tanstack/react-router' {
       path: '/calling'
       fullPath: '/calling'
       preLoaderRoute: typeof CallingRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/campaign': {
+      id: '/campaign'
+      path: '/campaign'
+      fullPath: '/campaign'
+      preLoaderRoute: typeof CampaignRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/history': {
@@ -628,6 +661,13 @@ declare module '@tanstack/react-router' {
       path: '/wallet'
       fullPath: '/wallet'
       preLoaderRoute: typeof WalletRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/yt': {
+      id: '/yt'
+      path: '/yt'
+      fullPath: '/yt'
+      preLoaderRoute: typeof YtRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/admin/': {
@@ -864,6 +904,7 @@ const rootRouteChildren: RootRouteChildren = {
   AdminRoute: AdminRouteWithChildren,
   AppsRoute: AppsRoute,
   CallingRoute: CallingRoute,
+  CampaignRoute: CampaignRoute,
   HistoryRoute: HistoryRoute,
   LoginRoute: LoginRoute,
   NotificationsRoute: NotificationsRoute,
@@ -874,6 +915,7 @@ const rootRouteChildren: RootRouteChildren = {
   RulesRoute: RulesRoute,
   SupportRoute: SupportRoute,
   WalletRoute: WalletRoute,
+  YtRoute: YtRoute,
   TdmMatchIdRoute: TdmMatchIdRoute,
   TournamentsTournamentIdRoute: TournamentsTournamentIdRoute,
   WorkTaskIdRoute: WorkTaskIdRoute,
@@ -886,12 +928,3 @@ const rootRouteChildren: RootRouteChildren = {
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
   ._addFileTypes<FileRouteTypes>()
-
-import type { getRouter } from './router.tsx'
-import type { createStart } from '@tanstack/react-start'
-declare module '@tanstack/react-start' {
-  interface Register {
-    ssr: true
-    router: Awaited<ReturnType<typeof getRouter>>
-  }
-}

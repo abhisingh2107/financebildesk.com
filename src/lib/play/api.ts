@@ -3,7 +3,7 @@ import { authMiddleware } from "@/lib/auth/middleware";
 import { getSql, type Sql } from "@/lib/db";
 import { pruneUserNotifications } from "@/lib/notifications-prune";
 
-const FEES = [50, 100, 250, 500] as const;
+const FEES = [20, 30, 50, 100, 250, 500] as const;
 
 function stamp(value: unknown): string | null {
   if (value == null) return null;
@@ -74,7 +74,7 @@ function cleanShot(raw: unknown) {
 
 function feePaise(value: unknown) {
   const rupees = Number(value);
-  if (!(FEES as readonly number[]).includes(rupees)) need("Pick an entry of ₹50, ₹100, ₹250, or ₹500.");
+  if (!(FEES as readonly number[]).includes(rupees)) need("Pick an entry of ₹20, ₹30, ₹50, ₹100, ₹250, or ₹500.");
   return rupees * 100;
 }
 
@@ -219,13 +219,65 @@ async function rosterLine(sql: Sql, matchId: string) {
   return rows.map((row) => `${row.ign ?? "Player"} · UID ${row.bgmi_uid ?? "—"}`).join(" vs ");
 }
 
+
+/** App-level TDM timeouts (3 min lobby, 3 min cancel agree) — works even if SQL fn is old. */
+async function resolveTdmTimeoutsApp(sql: Sql) {
+  try {
+    await sql`alter table tdm_matches add column if not exists cancel_requested_at timestamptz`;
+  } catch { /* ignore */ }
+  // Lobby timeout
+  try {
+    const stale = await sql<{ id: string }>`
+      select m.id from tdm_matches m
+      where m.settled = false
+        and m.status = 'WAITING_FOR_PLAYER'
+        and m.created_at < now() - interval '3 minutes'
+        and (select count(*) from tdm_players p where p.match_id = m.id) < 2
+      limit 20
+    `;
+    for (const row of stale) {
+      try {
+        await sql`select tdm_refund_match(${row.id}, ${"No opponent joined within 3 minutes"}, ${null})`;
+      } catch { /* continue */ }
+    }
+  } catch { /* ignore */ }
+  // Cancel-agree timeout
+  try {
+    const staleCancel = await sql<{ id: string }>`
+      select m.id from tdm_matches m
+      where m.settled = false
+        and m.cancel_requested_by is not null
+        and m.cancel_requested_at is not null
+        and m.cancel_requested_at < now() - interval '3 minutes'
+        and m.status in ('WAITING_FOR_PLAYER', 'WAITING_FOR_ROOM', 'WAITING_FOR_ROOM_JOINED')
+      limit 20
+    `;
+    for (const row of staleCancel) {
+      try {
+        await sql`select tdm_refund_match(${row.id}, ${"Cancel request timed out — auto refund both"}, ${null})`;
+      } catch { /* continue */ }
+    }
+  } catch { /* ignore */ }
+}
+
+/** Run auto-review, then pay referral rewards for matches that just settled as COMPLETED. */
+async function resolveTdmReviews(sql: Sql) {
+  try {
+    await sql`select tdm_resolve_reviews()`;
+  } catch {
+    return;
+  }
+  await payPendingReferralRewards(sql);
+}
+
 export const getPlayState = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .handler(async ({ context }) => {
     const sql = await getSql();
     await touch(sql, context.userId);
     await sql`select tdm_resolve_timeouts()`;
-    try { await sql`select tdm_resolve_reviews()`; } catch { /* optional until migrated */ }
+    await resolveTdmTimeoutsApp(sql);
+    await resolveTdmReviews(sql);
     const rows = await sql<{
       uid: string | null;
       ign: string | null;
@@ -290,7 +342,8 @@ export const getLobby = createServerFn({ method: "GET" })
     const sql = await getSql();
     await touch(sql, context.userId);
     await sql`select tdm_resolve_timeouts()`;
-    try { await sql`select tdm_resolve_reviews()`; } catch { /* optional until migrated */ }
+    await resolveTdmTimeoutsApp(sql);
+    await resolveTdmReviews(sql);
     const waiting = await sql<{
       id: string;
       code: string;
@@ -338,13 +391,17 @@ export const createMatch = createServerFn({ method: "POST" })
         select create_tdm_match(${context.userId}, ${matchId}, ${code}, ${data.fee}) as create_tdm_match
       `;
       const result = created[0]?.create_tdm_match;
-      if (result === "ok") return { matchId };
+      if (result === "ok") {
+        try { await sql`select apply_wager_play(${context.userId}, ${data.fee})`; } catch { /* column may lag migrate */ }
+        return { matchId };
+      }
       if (result === "code_taken") continue;
       if (result === "insufficient") need("Not enough available balance.");
       if (result === "busy") need("You already have a live match.");
       if (result === "rules") need("Accept the current TDM rules first.");
       if (result === "bgmi") need("Save your BGMI UID and name first.");
       if (result === "suspended") need("Your account is suspended.");
+      if (result === "bad_fee") need("Pick an entry of ₹20, ₹30, ₹50, ₹100, ₹250, or ₹500.");
       need("Could not open the match. Check your balance and try again.");
     }
     need("Could not open the match. Check your balance and try again.");
@@ -379,6 +436,7 @@ export const joinMatch = createServerFn({ method: "POST" })
       if (status === "suspended") need("Your account is suspended.");
       need("Could not join. The seat may be taken, or your balance is short.");
     }
+    try { await sql`select apply_wager_play(${context.userId}, ${Number(match.entry_fee)})`; } catch { /* migrate lag */ }
     await lockFees(sql, match.id);
     // Real-time opponent notification: host learns that a player joined
     const hostId = match.created_by;
@@ -656,9 +714,14 @@ export const requestCancel = createServerFn({ method: "POST" })
       if (code !== "ok" && code !== "already") need("Could not cancel.");
       return { ok: true as const };
     }
+    try {
+      await sql`alter table tdm_matches add column if not exists cancel_requested_at timestamptz`;
+    } catch { /* ignore */ }
     const claimed = await sql<{ id: string }>`
       update tdm_matches
-      set cancel_requested_by = ${context.userId}, updated_at = now()
+      set cancel_requested_by = ${context.userId},
+          cancel_requested_at = now(),
+          updated_at = now()
       where id = ${match.id}
         and settled = false
         and cancel_requested_by is null
@@ -677,6 +740,34 @@ export const requestCancel = createServerFn({ method: "POST" })
     `;
     const code = rows[0]?.tdm_refund_match;
     if (code !== "ok" && code !== "already") need("Could not cancel.");
+    return { ok: true as const };
+  });
+
+
+
+export const rejectCancel = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown) => {
+    if (!isRecord(input) || typeof input.matchId !== "string") need("Match missing.");
+    return { matchId: input.matchId };
+  })
+  .handler(async ({ context, data }) => {
+    const sql = await getSql();
+    const rows = await sql<{ id: string; cancel_requested_by: string | null }>`
+      select m.id, m.cancel_requested_by
+      from tdm_matches m
+      join tdm_players me on me.match_id = m.id and me.user_id = ${context.userId}
+      where m.id = ${data.matchId} and m.settled = false
+    `;
+    const match = rows[0];
+    if (!match) need("Match not found.");
+    if (!match.cancel_requested_by) need("No cancel request pending.");
+    if (match.cancel_requested_by === context.userId) need("You sent the cancel request. Wait for the other player.");
+    await sql`
+      update tdm_matches
+      set cancel_requested_by = null, cancel_requested_at = null, updated_at = now()
+      where id = ${match.id} and settled = false
+    `;
     return { ok: true as const };
   });
 
@@ -702,6 +793,9 @@ export type MatchView = {
   yourUserId: string;
   yourSlot: number | null;
   cancelRequestedBy: string | null;
+  cancelRequestedAt: string | null;
+  lobbyExpiresAt: string | null;
+  createdAt: string | null;
   notified: boolean;
   assignedAdminId: string | null;
   players: {
@@ -737,7 +831,8 @@ export const getMatch = createServerFn({ method: "POST" })
     if (!matchId) return null;
     await advanceJoined(sql, matchId);
     await sql`select tdm_resolve_timeouts()`;
-    try { await sql`select tdm_resolve_reviews()`; } catch { /* optional until migrated */ }
+    await resolveTdmTimeoutsApp(sql);
+    await resolveTdmReviews(sql);
     type MatchRow = {
       id: string;
       code: string;
@@ -755,17 +850,19 @@ export const getMatch = createServerFn({ method: "POST" })
       both_joined_at: unknown;
       first_screenshot_at: unknown;
       cancel_requested_by: string | null;
+      cancel_requested_at?: unknown;
       notified_at: unknown;
       assigned_admin_id: string | null;
       review_started_at?: unknown;
+      created_at?: unknown;
     };
     let matches: MatchRow[];
     try {
       matches = await sql<MatchRow>`
         select id, code, entry_fee, status, room_source, prize_pool, fee_percent, fee_amount,
                winner_payout, winner_user_id, result_reason, settled, screenshot_deadline,
-               both_joined_at, first_screenshot_at, cancel_requested_by, notified_at, assigned_admin_id,
-               review_started_at
+               both_joined_at, first_screenshot_at, cancel_requested_by, cancel_requested_at, notified_at, assigned_admin_id,
+               review_started_at, created_at
         from tdm_matches where id = ${matchId}
       `;
     } catch {
@@ -834,6 +931,12 @@ export const getMatch = createServerFn({ method: "POST" })
       yourUserId: context.userId,
       yourSlot: players.find((player) => player.user_id === context.userId)?.slot ?? null,
       cancelRequestedBy: match.cancel_requested_by,
+      cancelRequestedAt: stamp(match.cancel_requested_at),
+      createdAt: stamp(match.created_at),
+      lobbyExpiresAt:
+        match.status === "WAITING_FOR_PLAYER" && match.created_at
+          ? new Date(new Date(String(match.created_at)).getTime() + 3 * 60 * 1000).toISOString()
+          : null,
       notified: Boolean(match.notified_at),
       assignedAdminId: match.assigned_admin_id,
       players: players.map((player) => ({
@@ -882,7 +985,8 @@ export const submitResult = createServerFn({ method: "POST" })
   .handler(async ({ context, data }) => {
     const sql = await getSql();
     await sql`select tdm_resolve_timeouts()`;
-    try { await sql`select tdm_resolve_reviews()`; } catch { /* optional until migrated */ }
+    await resolveTdmTimeoutsApp(sql);
+    await resolveTdmReviews(sql);
 
     try {
       await sql`alter table tdm_players drop constraint if exists tdm_players_claim_chk`;
@@ -1176,7 +1280,8 @@ export const getTournament = createServerFn({ method: "POST" })
       roomRequestUserId: staff || row.room_request_user_id === context.userId
         ? row.room_request_user_id || null
         : null,
-      canProvideRoom: Boolean(row.mine) && row.room_request_user_id === context.userId && !roomPublished,
+      canProvideRoom: Boolean(row.mine) && String(row.room_request_user_id || "") === String(context.userId) && !roomPublished,
+      assignedToCreateRoom: Boolean(row.mine) && String(row.room_request_user_id || "") === String(context.userId),
       pendingRoom: staff && row.pending_room_id
         ? {
             roomId: String(row.pending_room_id),
@@ -1376,6 +1481,11 @@ export const joinTournament = createServerFn({ method: "POST" })
       select user_id from seat
     `;
     if (!joined[0]?.user_id) need("Could not register. Check the fee, open spots, and that you are not already in.");
+    try {
+      const feeRows = await sql<{ entry_fee: number }>`select entry_fee from tournaments where id = ${data.id}`;
+      const fee = Number(feeRows[0]?.entry_fee ?? 0);
+      if (fee > 0) await sql`select apply_wager_play(${context.userId}, ${fee})`;
+    } catch { /* migrate lag */ }
 
     // Attach to team if this player accepted an invite
     try {
@@ -1653,15 +1763,88 @@ export const getHistory = createServerFn({ method: "GET" })
     };
   });
 
+async function ensureSupportTables(sql: Sql) {
+  await sql`
+    create table if not exists support_threads (
+      id text primary key,
+      user_id text not null references profiles (user_id) on delete cascade,
+      status text not null default 'pending' check (status in ('pending', 'replied', 'closed')),
+      created_at timestamptz not null default now(),
+      updated_at timestamptz not null default now(),
+      unique (user_id)
+    )
+  `;
+  await sql`
+    create table if not exists support_messages (
+      id text primary key,
+      thread_id text not null references support_threads (id) on delete cascade,
+      sender_role text not null check (sender_role in ('user', 'admin')),
+      sender_id text not null,
+      body text not null,
+      client_token text,
+      created_at timestamptz not null default now()
+    )
+  `;
+  await sql`
+    create unique index if not exists support_messages_token_uidx
+    on support_messages (client_token) where client_token is not null
+  `;
+  await sql`create index if not exists support_messages_thread_idx on support_messages (thread_id, created_at)`;
+}
+
+async function ownSupportThread(sql: Sql, userId: string) {
+  await ensureSupportTables(sql);
+  const existing = await sql<{ id: string; status: string }>`
+    select id, status from support_threads where user_id = ${userId}
+  `;
+  if (existing[0]) return existing[0];
+  const id = `sup-${userId}`;
+  await sql`
+    insert into support_threads (id, user_id, status)
+    values (${id}, ${userId}, 'pending')
+    on conflict (user_id) do nothing
+  `;
+  const again = await sql<{ id: string; status: string }>`
+    select id, status from support_threads where user_id = ${userId}
+  `;
+  if (!again[0]) need("Could not open support.");
+  return again[0];
+}
+
 export const sendSupport = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((input: unknown) => {
     const message = String(isRecord(input) ? input.message : "").trim();
     if (message.length < 4 || message.length > 800) need("Write a short message (4–800 characters).");
-    return { message };
+    const clientToken = String(isRecord(input) ? input.clientToken ?? "" : "").trim().slice(0, 80);
+    return { message, clientToken: clientToken || null };
   })
   .handler(async ({ context, data }) => {
     const sql = await getSql();
+    await assertActive(sql, context.userId);
+    const thread = await ownSupportThread(sql, context.userId);
+    if (data.clientToken) {
+      const dup = await sql<{ id: string }>`
+        select id from support_messages where client_token = ${data.clientToken} limit 1
+      `;
+      if (dup[0]) return { ok: true as const, duplicate: true as const };
+    }
+    const recent = await sql<{ id: string }>`
+      select id from support_messages
+      where thread_id = ${thread.id} and sender_role = 'user' and sender_id = ${context.userId} and body = ${data.message}
+        and created_at > now() - interval '20 seconds'
+      limit 1
+    `;
+    if (recent[0]) return { ok: true as const, duplicate: true as const };
+
+    const messageId = crypto.randomUUID();
+    await sql`
+      insert into support_messages (id, thread_id, sender_role, sender_id, body, client_token)
+      values (${messageId}, ${thread.id}, 'user', ${context.userId}, ${data.message}, ${data.clientToken})
+    `;
+    await sql`
+      update support_threads set status = 'pending', updated_at = now() where id = ${thread.id}
+    `;
     const who = await sql<{ display_name: string; email: string }>`
       select p.display_name, u."email" as email
       from profiles p join "user" u on u."id" = p.user_id
@@ -1672,9 +1855,193 @@ export const sendSupport = createServerFn({ method: "POST" })
     for (const admin of admins) {
       await sql`
         insert into notifications (id, user_id, title, body)
-        values (${crypto.randomUUID()}, ${admin.user_id}, 'Support message', ${body})
+        values (${`sup-n-${messageId}-${admin.user_id}`}, ${admin.user_id}, 'Support message', ${body})
+        on conflict (id) do nothing
       `;
     }
+    return { ok: true as const, duplicate: false as const };
+  });
+
+export const mySupport = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .handler(async ({ context }) => {
+    const sql = await getSql();
+    await ensureSupportTables(sql);
+    const threads = await sql<{ id: string; status: string; updated_at: unknown }>`
+      select id, status, updated_at from support_threads where user_id = ${context.userId}
+    `;
+    const thread = threads[0];
+    if (!thread) return { status: null as string | null, messages: [] as { id: string; role: "user" | "admin"; body: string; at: string }[] };
+    const rows = await sql<{ id: string; sender_role: "user" | "admin"; body: string; created_at: unknown }>`
+      select id, sender_role, body, created_at
+      from support_messages
+      where thread_id = ${thread.id}
+      order by created_at asc
+      limit 200
+    `;
+    return {
+      status: thread.status,
+      messages: rows.map((row) => ({
+        id: row.id,
+        role: row.sender_role,
+        body: row.body,
+        at: stamp(row.created_at) ?? "",
+      })),
+    };
+  });
+
+export const adminListSupport = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .validator((input: unknown) => {
+    const status = isRecord(input) ? String(input.status ?? "all") : "all";
+    if (!["pending", "replied", "closed", "all"].includes(status)) need("Unknown status.");
+    return { status: status as "pending" | "replied" | "closed" | "all" };
+  })
+  .handler(async ({ context, data }) => {
+    const sql = await getSql();
+    await requireAdmin(sql, context.userId);
+    await ensureSupportTables(sql);
+    const rows = await sql<{
+      id: string;
+      user_id: string;
+      status: string;
+      updated_at: unknown;
+      display_name: string;
+      email: string;
+      last_body: string | null;
+    }>`
+      select t.id, t.user_id, t.status, t.updated_at, p.display_name, u."email" as email,
+        (
+          select m.body from support_messages m
+          where m.thread_id = t.id
+          order by m.created_at desc
+          limit 1
+        ) as last_body
+      from support_threads t
+      join profiles p on p.user_id = t.user_id
+      join "user" u on u."id" = t.user_id
+      where ${data.status} = 'all' or t.status = ${data.status}
+      order by t.updated_at desc
+      limit 100
+    `;
+    return rows.map((row) => ({
+      id: row.id,
+      userId: row.user_id,
+      name: row.display_name,
+      email: row.email,
+      status: row.status,
+      updatedAt: stamp(row.updated_at) ?? "",
+      preview: row.last_body ?? "",
+    }));
+  });
+
+export const adminSupportThread = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown) => {
+    if (!isRecord(input) || typeof input.threadId !== "string") need("Conversation missing.");
+    return { threadId: input.threadId };
+  })
+  .handler(async ({ context, data }) => {
+    const sql = await getSql();
+    await requireAdmin(sql, context.userId);
+    await ensureSupportTables(sql);
+    const threads = await sql<{
+      id: string;
+      user_id: string;
+      status: string;
+      display_name: string;
+      email: string;
+    }>`
+      select t.id, t.user_id, t.status, p.display_name, u."email" as email
+      from support_threads t
+      join profiles p on p.user_id = t.user_id
+      join "user" u on u."id" = t.user_id
+      where t.id = ${data.threadId}
+    `;
+    const thread = threads[0];
+    if (!thread) need("Conversation not found.");
+    const rows = await sql<{ id: string; sender_role: "user" | "admin"; body: string; created_at: unknown }>`
+      select id, sender_role, body, created_at
+      from support_messages where thread_id = ${thread.id}
+      order by created_at asc
+      limit 200
+    `;
+    return {
+      id: thread.id,
+      userId: thread.user_id,
+      name: thread.display_name,
+      email: thread.email,
+      status: thread.status,
+      messages: rows.map((row) => ({
+        id: row.id,
+        role: row.sender_role,
+        body: row.body,
+        at: stamp(row.created_at) ?? "",
+      })),
+    };
+  });
+
+export const adminReplySupport = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown) => {
+    if (!isRecord(input) || typeof input.threadId !== "string") need("Conversation missing.");
+    const message = String(input.message ?? "").trim();
+    if (message.length < 1 || message.length > 800) need("Write a reply (1–800 characters).");
+    const clientToken = String(input.clientToken ?? "").trim().slice(0, 80);
+    return { threadId: input.threadId, message, clientToken: clientToken || null };
+  })
+  .handler(async ({ context, data }) => {
+    const sql = await getSql();
+    await requireAdmin(sql, context.userId);
+    await ensureSupportTables(sql);
+    const threads = await sql<{ id: string; user_id: string }>`
+      select id, user_id from support_threads where id = ${data.threadId}
+    `;
+    const thread = threads[0];
+    if (!thread) need("Conversation not found.");
+    if (data.clientToken) {
+      const dup = await sql<{ id: string }>`select id from support_messages where client_token = ${data.clientToken} limit 1`;
+      if (dup[0]) return { ok: true as const, duplicate: true as const };
+    }
+    const recent = await sql<{ id: string }>`
+      select id from support_messages
+      where thread_id = ${thread.id} and sender_role = 'admin' and sender_id = ${context.userId} and body = ${data.message}
+        and created_at > now() - interval '20 seconds'
+      limit 1
+    `;
+    if (recent[0]) return { ok: true as const, duplicate: true as const };
+    const messageId = crypto.randomUUID();
+    await sql`
+      insert into support_messages (id, thread_id, sender_role, sender_id, body, client_token)
+      values (${messageId}, ${thread.id}, 'admin', ${context.userId}, ${data.message}, ${data.clientToken})
+    `;
+    await sql`update support_threads set status = 'replied', updated_at = now() where id = ${thread.id}`;
+    await sql`
+      insert into notifications (id, user_id, title, body)
+      values (${`sup-r-${messageId}`}, ${thread.user_id}, 'Support reply', ${data.message})
+      on conflict (id) do nothing
+    `;
+    return { ok: true as const, duplicate: false as const };
+  });
+
+export const adminSetSupportStatus = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown) => {
+    if (!isRecord(input) || typeof input.threadId !== "string") need("Conversation missing.");
+    const status = String(input.status ?? "");
+    if (status !== "pending" && status !== "replied" && status !== "closed") need("Unknown status.");
+    return { threadId: input.threadId, status: status as "pending" | "replied" | "closed" };
+  })
+  .handler(async ({ context, data }) => {
+    const sql = await getSql();
+    await requireAdmin(sql, context.userId);
+    await ensureSupportTables(sql);
+    const rows = await sql<{ id: string }>`
+      update support_threads set status = ${data.status}, updated_at = now()
+      where id = ${data.threadId}
+      returning id
+    `;
+    if (!rows[0]) need("Conversation not found.");
     return { ok: true as const };
   });
 
@@ -1686,7 +2053,8 @@ export const staffFeed = createServerFn({ method: "GET" })
     if (role[0]?.role !== "admin") return null;
     await touch(sql, context.userId);
     await sql`select tdm_resolve_timeouts()`;
-    try { await sql`select tdm_resolve_reviews()`; } catch { /* optional until migrated */ }
+    await resolveTdmTimeoutsApp(sql);
+    await resolveTdmReviews(sql);
     const notes = await sql<{
       id: string;
       match_id: string;
@@ -1931,6 +2299,11 @@ export const adminDecide = createServerFn({ method: "POST" })
     // Screenshots auto-delete after winner is declared
     await sql`delete from tdm_screenshots where match_id = ${data.matchId}`;
     await sql`delete from tdm_match_chat where match_id = ${data.matchId}`;
+    // Referral: if either player was referred and now has 5 completed TDMs, pay ₹25 each
+    try {
+      const pls = await sql<{ user_id: string }>`select user_id from tdm_players where match_id = ${data.matchId}`;
+      for (const pl of pls) await maybePayReferralReward(sql, pl.user_id);
+    } catch { /* optional */ }
     return { ok: true as const };
   });
 
@@ -1959,7 +2332,8 @@ export const adminListTdm = createServerFn({ method: "GET" })
     const sql = await getSql();
     await requireAdminPerm(sql, context.userId, "tdm_matches");
     await sql`select tdm_resolve_timeouts()`;
-    try { await sql`select tdm_resolve_reviews()`; } catch { /* optional until migrated */ }
+    await resolveTdmTimeoutsApp(sql);
+    await resolveTdmReviews(sql);
     const rows = await sql<{
       id: string;
       code: string;
@@ -2112,6 +2486,34 @@ const TOURNEY = new Set(["draft", "open", "closed", "live", "completed", "cancel
 
 
 /** Staff: publish room ID + password so registered players can see them. */
+
+export const adminSetWager = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown) => {
+    if (!isRecord(input) || typeof input.userId !== "string") need("Pick a user.");
+    const rupees = Number(input.wagerRupees);
+    if (!Number.isFinite(rupees) || rupees < 0) need("Enter wager remaining in rupees (0 or more).");
+    return { userId: input.userId, remainingCents: Math.round(rupees * 100) };
+  })
+  .handler(async ({ context, data }) => {
+    const sql = await getSql();
+    await requireAdminPerm(sql, context.userId, "bonus");
+    try {
+      const rows = await sql<{ admin_set_wager: string }>`
+        select admin_set_wager(${data.userId}, ${data.remainingCents}) as admin_set_wager
+      `;
+      const code = rows[0]?.admin_set_wager ?? "error";
+      if (code === "no_wallet") need("That user has no wallet.");
+      if (code !== "ok") need("Could not update wager.");
+    } catch {
+      await sql`
+        update wallets set wager_remaining_cents = ${data.remainingCents} where user_id = ${data.userId}
+      `;
+    }
+    await audit(sql, context.userId, "wager", data.userId, `set remaining ${data.remainingCents}`);
+    return { ok: true as const };
+  });
+
 export const adminPublishTournamentRoom = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((input: unknown) => {
@@ -2192,6 +2594,9 @@ export const adminRequestTournamentRoom = createServerFn({ method: "POST" })
           pending_room_password = null,
           pending_room_by = null,
           pending_room_at = null,
+          room_id = null,
+          room_password = null,
+          room_published_at = null,
           updated_at = now()
       where id = ${data.tournamentId}
     `;
@@ -3547,27 +3952,59 @@ export const setTournamentTeamName = createServerFn({ method: "POST" })
 
 /* ===== Daily / Monthly TDM match rewards ===== */
 
+/**
+ * A verified completed TDM is a settled match whose status is COMPLETED,
+ * with a declared winner and both players seated.
+ * tdm_settle_winner is the only writer of status COMPLETED.
+ * Refunds and lobby timeouts set status CANCELLED (settled = true) and must not count.
+ * count(distinct m.id) keeps a replayed settlement from counting twice.
+ * Classic tournament rows are not in tdm_matches, so they are untouched.
+ */
+async function countCompletedTdm(sql: Sql, userId: string, window: "day" | "month" | "all") {
+  const rows =
+    window === "day"
+      ? await sql<{ n: number }>`
+          select count(distinct m.id)::int as n
+          from tdm_players p
+          join tdm_matches m on m.id = p.match_id
+          where p.user_id = ${userId}
+            and m.settled = true
+            and m.status = 'COMPLETED'
+            and m.winner_user_id is not null
+            and (select count(*) from tdm_players tp where tp.match_id = m.id) >= 2
+            and m.updated_at >= date_trunc('day', now())
+        `
+      : window === "month"
+        ? await sql<{ n: number }>`
+            select count(distinct m.id)::int as n
+            from tdm_players p
+            join tdm_matches m on m.id = p.match_id
+            where p.user_id = ${userId}
+              and m.settled = true
+              and m.status = 'COMPLETED'
+              and m.winner_user_id is not null
+              and (select count(*) from tdm_players tp where tp.match_id = m.id) >= 2
+              and m.updated_at >= date_trunc('month', now())
+          `
+        : await sql<{ n: number }>`
+            select count(distinct m.id)::int as n
+            from tdm_players p
+            join tdm_matches m on m.id = p.match_id
+            where p.user_id = ${userId}
+              and m.settled = true
+              and m.status = 'COMPLETED'
+              and m.winner_user_id is not null
+              and (select count(*) from tdm_players tp where tp.match_id = m.id) >= 2
+          `;
+  return Number(rows[0]?.n ?? 0);
+}
+
 export const getRewardProgress = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .handler(async ({ context }) => {
     const sql = await getSql();
-    // Verified completed = settled match where user played
-    const daily = await sql<{ n: number }>`
-      select count(*)::int as n
-      from tdm_players p
-      join tdm_matches m on m.id = p.match_id
-      where p.user_id = ${context.userId}
-        and m.settled = true
-        and m.updated_at >= date_trunc('day', now())
-    `;
-    const monthly = await sql<{ n: number }>`
-      select count(*)::int as n
-      from tdm_players p
-      join tdm_matches m on m.id = p.match_id
-      where p.user_id = ${context.userId}
-        and m.settled = true
-        and m.updated_at >= date_trunc('month', now())
-    `;
+    const dailyCompleted = await countCompletedTdm(sql, context.userId, "day");
+    const monthlyCompleted = await countCompletedTdm(sql, context.userId, "month");
     // Claims table (create if needed)
     await sql`
       create table if not exists reward_claims (
@@ -3589,8 +4026,8 @@ export const getRewardProgress = createServerFn({ method: "GET" })
     `;
     const claimed = Object.fromEntries(claims.map((c) => [c.kind, Number(c.amount_cents)]));
     return {
-      dailyCompleted: Number(daily[0]?.n ?? 0),
-      monthlyCompleted: Number(monthly[0]?.n ?? 0),
+      dailyCompleted,
+      monthlyCompleted,
       claimedDaily3: Boolean(claimed["daily_milestone_3"]),
       claimedDaily15: Boolean(claimed["daily_milestone_15"]),
       claimedDaily25: Boolean(claimed["daily_milestone_25"]),
@@ -3625,15 +4062,7 @@ export const claimDailyReward = createServerFn({ method: "POST" })
       )
     `;
     const dayKey = new Date().toISOString().slice(0, 10);
-    const countRows = await sql<{ n: number }>`
-      select count(*)::int as n
-      from tdm_players p
-      join tdm_matches m on m.id = p.match_id
-      where p.user_id = ${context.userId}
-        and m.settled = true
-        and m.updated_at >= date_trunc('day', now())
-    `;
-    const completed = Number(countRows[0]?.n ?? 0);
+    const completed = await countCompletedTdm(sql, context.userId, "day");
     let amount = 0;
     let claimKind = "";
     if (data.kind === "milestone_3") {
@@ -3696,15 +4125,7 @@ export const claimMonthlyReward = createServerFn({ method: "POST" })
       )
     `;
     const monthKey = new Date().toISOString().slice(0, 7);
-    const countRows = await sql<{ n: number }>`
-      select count(*)::int as n
-      from tdm_players p
-      join tdm_matches m on m.id = p.match_id
-      where p.user_id = ${context.userId}
-        and m.settled = true
-        and m.updated_at >= date_trunc('month', now())
-    `;
-    const completed = Number(countRows[0]?.n ?? 0);
+    const completed = await countCompletedTdm(sql, context.userId, "month");
     if (completed < 300) need("Need at least 300 verified Live TDM matches this month.");
     let amount = 0;
     if (completed >= 1000) amount = 50000;
@@ -3735,4 +4156,357 @@ export const claimMonthlyReward = createServerFn({ method: "POST" })
       on conflict (id) do nothing
     `;
     return { ok: true as const, amountCents: amount };
+  });
+
+
+/* ===== Referral (₹25 each after 5 settled TDMs) + Daily streak ===== */
+
+const REFERRAL_EACH_CENTS = 1000; // ₹10 each = ₹20 total
+const REFERRAL_TDM_NEED = 2;
+
+async function ensureReferralTables(sql: Sql) {
+  await sql`alter table profiles add column if not exists referral_code text`;
+  await sql`alter table profiles add column if not exists referred_by text`;
+  await sql`
+    create table if not exists referral_rewards (
+      id text primary key,
+      referrer_id text not null,
+      referred_id text not null,
+      amount_each_cents int not null default 2500,
+      paid_at timestamptz,
+      created_at timestamptz not null default now(),
+      unique (referred_id)
+    )
+  `;
+  await sql`
+    create table if not exists daily_streaks (
+      user_id text primary key,
+      current_streak int not null default 0,
+      last_claim_date date,
+      updated_at timestamptz not null default now()
+    )
+  `;
+  await sql`
+    create table if not exists daily_streak_claims (
+      id text primary key,
+      user_id text not null,
+      claim_date date not null,
+      day_number int not null,
+      amount_cents int not null,
+      created_at timestamptz not null default now(),
+      unique (user_id, claim_date)
+    )
+  `;
+}
+
+function makeReferralCode(userId: string) {
+  const base = userId.replace(/[^a-zA-Z0-9]/g, "").slice(-6).toUpperCase() || "AURIC";
+  const rand = Math.random().toString(36).slice(2, 5).toUpperCase();
+  return `AUR${base}${rand}`.slice(0, 12);
+}
+
+async function ensureUserReferralCode(sql: Sql, userId: string) {
+  await ensureReferralTables(sql);
+  const row = await sql<{ referral_code: string | null }>`
+    select referral_code from profiles where user_id = ${userId}
+  `;
+  if (row[0]?.referral_code) return row[0].referral_code;
+  for (let i = 0; i < 5; i++) {
+    const code = makeReferralCode(userId);
+    try {
+      await sql`update profiles set referral_code = ${code} where user_id = ${userId} and referral_code is null`;
+      const check = await sql<{ referral_code: string | null }>`select referral_code from profiles where user_id = ${userId}`;
+      if (check[0]?.referral_code) return check[0].referral_code;
+    } catch { /* collision */ }
+  }
+  const fallback = `AUR${Date.now().toString(36).toUpperCase()}`.slice(0, 12);
+  await sql`update profiles set referral_code = ${fallback} where user_id = ${userId}`;
+  return fallback;
+}
+
+async function creditWalletBonus(
+  sql: Sql,
+  userId: string,
+  amountCents: number,
+  refId: string,
+  note: string,
+) {
+  await sql`
+    update wallets set available_cents = available_cents + ${amountCents},
+      earned_cents = earned_cents + ${amountCents},
+      wager_remaining_cents = coalesce(wager_remaining_cents, 0) + (${amountCents} * 3)
+    where user_id = ${userId}
+  `;
+  await sql`
+    insert into ledger (id, user_id, kind, amount_cents, ref_type, ref_id, note, public_id, source)
+    values (
+      ${refId}, ${userId}, 'bonus', ${amountCents}, 'referral', ${refId},
+      ${note}, auric_txn('AUR-R-'), 'referral'
+    )
+    on conflict (id) do nothing
+  `;
+  try {
+    await sql`
+      insert into bonuses (id, user_id, amount_cents, reason, awarded_by)
+      values (${refId}, ${userId}, ${amountCents}, ${note}, 'system')
+      on conflict do nothing
+    `;
+  } catch { /* bonuses schema may differ */ }
+}
+
+/** After a TDM settles, check if referred user hit 5 completed matches → pay both ₹25. */
+export async function maybePayReferralReward(sql: Sql, userId: string) {
+  try {
+    await ensureReferralTables(sql);
+    const prof = await sql<{ referred_by: string | null }>`
+      select referred_by from profiles where user_id = ${userId}
+    `;
+    const referrerId = prof[0]?.referred_by;
+    if (!referrerId) return;
+
+    const existing = await sql<{ paid_at: string | null }>`
+      select paid_at from referral_rewards where referred_id = ${userId}
+    `;
+    if (existing[0]?.paid_at) return; // already paid
+
+    const completed = await countCompletedTdm(sql, userId, "all");
+    if (completed < REFERRAL_TDM_NEED) return;
+
+    // Ensure reward row
+    const rid = `ref-${userId}`;
+    await sql`
+      insert into referral_rewards (id, referrer_id, referred_id, amount_each_cents)
+      values (${rid}, ${referrerId}, ${userId}, ${REFERRAL_EACH_CENTS})
+      on conflict (referred_id) do nothing
+    `;
+    const lock = await sql<{ id: string; paid_at: string | null }>`
+      select id, paid_at from referral_rewards where referred_id = ${userId} for update
+    `;
+    if (!lock[0] || lock[0].paid_at) return;
+
+    await creditWalletBonus(sql, referrerId, REFERRAL_EACH_CENTS, `${rid}-a`, "Referral reward (friend completed 2 TDM)");
+    await creditWalletBonus(sql, userId, REFERRAL_EACH_CENTS, `${rid}-b`, "Referral welcome (2 TDM completed)");
+    await sql`update referral_rewards set paid_at = now() where id = ${lock[0].id}`;
+
+    for (const uid of [referrerId, userId]) {
+      const nid = `ref-paid-${rid}-${uid}`;
+      await sql`
+        insert into notifications (id, user_id, title, body)
+        values (
+          ${nid}, ${uid},
+          'Referral reward ₹10',
+          'Referral bonus credited — referred player completed 2 TDM matches.'
+        )
+        on conflict (id) do nothing
+      `;
+    }
+  } catch {
+    /* non-fatal */
+  }
+}
+
+/** Credit referral bonuses for players who just crossed the completed-TDM threshold. Idempotent. */
+async function payPendingReferralRewards(sql: Sql) {
+  try {
+    await ensureReferralTables(sql);
+    const rows = await sql<{ user_id: string }>`
+      select p.user_id
+      from profiles p
+      where p.referred_by is not null
+        and not exists (
+          select 1 from referral_rewards r
+          where r.referred_id = p.user_id and r.paid_at is not null
+        )
+      limit 40
+    `;
+    for (const row of rows) await maybePayReferralReward(sql, row.user_id);
+  } catch {
+    /* non-fatal */
+  }
+}
+
+export const getReferral = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .handler(async ({ context }) => {
+    const sql = await getSql();
+    const code = await ensureUserReferralCode(sql, context.userId);
+    await payPendingReferralRewards(sql);
+    const stats = await sql<{ invited: number; paid: number }>`
+      select
+        (select count(*)::int from profiles where referred_by = ${context.userId}) as invited,
+        (select count(*)::int from referral_rewards where referrer_id = ${context.userId} and paid_at is not null) as paid
+    `;
+    const mine = await sql<{ referred_by: string | null; paid: boolean }>`
+      select p.referred_by,
+        exists(select 1 from referral_rewards r where r.referred_id = p.user_id and r.paid_at is not null) as paid
+      from profiles p where p.user_id = ${context.userId}
+    `;
+    const myTdmCompleted = await countCompletedTdm(sql, context.userId, "all");
+    return {
+      code,
+      invited: Number(stats[0]?.invited ?? 0),
+      paidRewards: Number(stats[0]?.paid ?? 0),
+      referredBy: mine[0]?.referred_by ?? null,
+      myRewardPaid: Boolean(mine[0]?.paid),
+      myTdmCompleted,
+      needTdm: REFERRAL_TDM_NEED,
+      amountEachRupees: REFERRAL_EACH_CENTS / 100,
+    };
+  });
+
+async function ensurePlayerProfile(sql: Sql, userId: string) {
+  const existing = await sql<{ user_id: string }>`select user_id from profiles where user_id = ${userId}`;
+  if (existing[0]) return;
+  const person = await sql<{ name: string }>`select "name" as name from "user" where "id" = ${userId}`;
+  if (!person[0]) need("Account not found.");
+  const settings = await sql<{ registration_open: boolean }>`
+    select registration_open from platform_settings where id = 1
+  `;
+  const existingCount = await sql<{ n: number }>`select count(*)::int as n from profiles`;
+  if (settings[0] && settings[0].registration_open === false && Number(existingCount[0]?.n ?? 0) > 0) {
+    need("Registration is closed.");
+  }
+  await sql`
+    insert into profiles (user_id, display_name, role)
+    values (${userId}, ${person[0].name || "Member"}, 'user')
+    on conflict (user_id) do nothing
+  `;
+  await sql`insert into wallets (user_id) values (${userId}) on conflict (user_id) do nothing`;
+  await sql`
+    update profiles set role = 'admin', is_owner = true
+    where user_id = ${userId}
+      and not exists (select 1 from profiles where role = 'admin' and user_id <> ${userId})
+  `;
+}
+
+export const applyReferralCode = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: unknown) => {
+    if (!isRecord(input)) need("Invalid code.");
+    const code = String(input.code ?? "").trim().toUpperCase();
+    if (code.length < 4 || code.length > 16) need("Enter a valid referral code.");
+    return { code };
+  })
+  .handler(async ({ context, data }) => {
+    const sql = await getSql();
+    await ensureReferralTables(sql);
+    await ensurePlayerProfile(sql, context.userId);
+    await ensureUserReferralCode(sql, context.userId);
+
+    const me = await sql<{ referred_by: string | null }>`
+      select referred_by from profiles where user_id = ${context.userId}
+    `;
+    if (!me[0]) need("Profile missing.");
+    if (me[0].referred_by) need("Referral code already applied.");
+
+    const owner = await sql<{ user_id: string }>`
+      select user_id from profiles where upper(referral_code) = ${data.code} limit 1
+    `;
+    if (!owner[0]) need("Referral code not found.");
+    if (owner[0].user_id === context.userId) need("You cannot use your own code.");
+
+    const updated = await sql<{ user_id: string }>`
+      update profiles set referred_by = ${owner[0].user_id}
+      where user_id = ${context.userId} and referred_by is null
+      returning user_id
+    `;
+    if (!updated[0]) need("Referral code already applied.");
+    await sql`
+      insert into referral_rewards (id, referrer_id, referred_id, amount_each_cents)
+      values (${`ref-${context.userId}`}, ${owner[0].user_id}, ${context.userId}, ${REFERRAL_EACH_CENTS})
+      on conflict (referred_id) do nothing
+    `;
+    await maybePayReferralReward(sql, context.userId);
+    return { ok: true as const };
+  });
+
+export const getDailyStreak = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .handler(async ({ context }) => {
+    const sql = await getSql();
+    await ensureReferralTables(sql);
+    const row = await sql<{ current_streak: number; last_claim_date: string | null }>`
+      select current_streak, last_claim_date::text from daily_streaks where user_id = ${context.userId}
+    `;
+    const today = await sql<{ d: string }>`select current_date::text as d`;
+    const todayStr = today[0]?.d ?? "";
+    const last = row[0]?.last_claim_date ?? null;
+    const claimedToday = last === todayStr;
+    const streak = Number(row[0]?.current_streak ?? 0);
+    return {
+      streak: claimedToday ? streak : streak, // show current
+      claimedToday,
+      nextDayNumber: claimedToday ? Math.min(streak, 7) : (last && isYesterday(last, todayStr) ? Math.min(streak + 1, 7) : 1),
+      day7BonusRupees: 50,
+      dailyRange: "₹1–₹20 random",
+    };
+  });
+
+function isYesterday(last: string, today: string) {
+  try {
+    const a = new Date(last + "T12:00:00Z").getTime();
+    const b = new Date(today + "T12:00:00Z").getTime();
+    return Math.round((b - a) / 86400000) === 1;
+  } catch {
+    return false;
+  }
+}
+
+export const claimDailyStreak = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .handler(async ({ context }) => {
+    const sql = await getSql();
+    await assertActive(sql, context.userId);
+    await ensureReferralTables(sql);
+
+    const today = await sql<{ d: string }>`select current_date::text as d`;
+    const todayStr = today[0]?.d ?? "";
+    const row = await sql<{ current_streak: number; last_claim_date: string | null }>`
+      select current_streak, last_claim_date::text from daily_streaks where user_id = ${context.userId}
+    `;
+    if (row[0]?.last_claim_date === todayStr) need("Already claimed today. Come back tomorrow.");
+
+    const last = row[0]?.last_claim_date ?? null;
+    let dayNum = 1;
+    if (last && isYesterday(last, todayStr)) {
+      dayNum = Math.min((row[0]?.current_streak ?? 0) + 1, 7);
+    }
+
+    // Day 7 = flat ₹50; days 1–6 = random ₹1–₹20
+    const amountCents = dayNum === 7 ? 5000 : (1 + Math.floor(Math.random() * 20)) * 100;
+    const id = `streak-${context.userId}-${todayStr}`;
+
+    try {
+      await sql`
+        insert into daily_streak_claims (id, user_id, claim_date, day_number, amount_cents)
+        values (${id}, ${context.userId}, ${todayStr}::date, ${dayNum}, ${amountCents})
+      `;
+    } catch {
+      need("Already claimed today.");
+    }
+
+    await sql`
+      insert into daily_streaks (user_id, current_streak, last_claim_date, updated_at)
+      values (${context.userId}, ${dayNum === 7 ? 0 : dayNum}, ${todayStr}::date, now())
+      on conflict (user_id) do update
+        set current_streak = excluded.current_streak,
+            last_claim_date = excluded.last_claim_date,
+            updated_at = now()
+    `;
+
+    await sql`
+      update wallets set available_cents = available_cents + ${amountCents},
+        earned_cents = earned_cents + ${amountCents}
+      where user_id = ${context.userId}
+    `;
+    await sql`
+      insert into ledger (id, user_id, kind, amount_cents, ref_type, ref_id, note, public_id, source)
+      values (
+        ${id}, ${context.userId}, 'bonus', ${amountCents}, 'daily_streak', ${id},
+        ${`Daily streak day ${dayNum}`}, auric_txn('AUR-S-'), 'streak'
+      )
+      on conflict (id) do nothing
+    `;
+
+    return { ok: true as const, dayNumber: dayNum, amountCents, reset: dayNum === 7 };
   });

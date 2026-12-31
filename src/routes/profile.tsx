@@ -8,7 +8,8 @@ import { authClient } from "@/lib/auth/client";
 import { UserButton } from "@/lib/auth/gates";
 import { listActivity, updateProfile } from "@/lib/earn/api";
 import { errText, fileToImage, formatWhen, formatWhenTime, inr, ledgerLabel, mediaSrc, withdrawalLabel } from "@/lib/earn/format";
-import { getPlayState, saveBgmi } from "@/lib/play/api";
+import { applyReferralCode, getPlayState, getReferral, saveBgmi } from "@/lib/play/api";
+import { celebrateReward } from "@/lib/play/reward-fx";
 
 export const Route = createFileRoute("/profile")({
   component: () => (
@@ -37,6 +38,9 @@ function ProfilePage() {
     setIgn((current) => current || play.data.bgmi!.ign);
   }, [play.data]);
   const shown = clearAvatar ? null : mediaSrc(avatar ?? desk.avatar);
+  const referral = useQuery({ queryKey: ["referral", desk.userId], queryFn: () => getReferral() });
+  const [refCode, setRefCode] = useState("");
+
 
   async function saveProfile(event: FormEvent) {
     event.preventDefault();
@@ -118,7 +122,68 @@ function ProfilePage() {
           <div className="mt-5"><UserButton /></div>
         </section>
       </div>
-      <form className="mt-6 space-y-4 rounded-3xl border border-line bg-card p-5" onSubmit={saveProfile}>
+      
+      <section className="mb-6">
+        <div className="rounded-3xl border border-line bg-card p-5">
+          <h2 className="font-display text-2xl">Referral</h2>
+          <p className="mt-1 text-sm text-muted">
+            Share your code. When your friend completes <strong>2 TDM matches</strong>, you both get <strong>₹10</strong> (₹20 total).
+          </p>
+          <p className="mt-3 rounded-2xl bg-paper px-4 py-3 font-display text-2xl tracking-wide">
+            {referral.data?.code ?? "…"}
+          </p>
+          <Button
+            type="button"
+            variant="quiet"
+            className="mt-2"
+            onClick={() => {
+              const c = referral.data?.code;
+              if (!c) return;
+              void navigator.clipboard.writeText(c).then(() => toast.success("Code copied"));
+            }}
+          >
+            Copy code
+          </Button>
+          <p className="mt-2 text-xs text-muted">
+            Invited {referral.data?.invited ?? 0} · Paid rewards {referral.data?.paidRewards ?? 0}
+          </p>
+          {!referral.data?.referredBy ? (
+            <div className="mt-4 flex flex-wrap gap-2">
+              <TextInput
+                className="max-w-xs"
+                value={refCode}
+                onChange={(e) => setRefCode(e.target.value.toUpperCase())}
+                placeholder="Friend's referral code"
+              />
+              <Button
+                type="button"
+                disabled={busy || !refCode.trim()}
+                onClick={() => {
+                  setBusy(true);
+                  void applyReferralCode({ data: { code: refCode.trim() } })
+                    .then(async () => {
+                      toast.success("Referral code applied");
+                      celebrateReward();
+                      setRefCode("");
+                      await queryClient.invalidateQueries({ queryKey: ["referral"] });
+                    })
+                    .catch((e) => toast.error(errText(e)))
+                    .finally(() => setBusy(false));
+                }}
+              >
+                Apply
+              </Button>
+            </div>
+          ) : (
+            <p className="mt-3 text-sm text-pine">
+              Code applied · your TDM {referral.data?.myTdmCompleted ?? 0}/{referral.data?.needTdm ?? 2}
+              {referral.data?.myRewardPaid ? " · ₹10 credited" : ""}
+            </p>
+          )}
+        </div>
+
+        </section>
+<form className="mt-6 space-y-4 rounded-3xl border border-line bg-card p-5" onSubmit={saveProfile}>
         <h2 className="font-display text-2xl">Update profile</h2>
         <Field label="Full name"><TextInput value={name} onChange={(e) => setName(e.target.value)} required minLength={2} /></Field>
         <Field label="Profile picture">

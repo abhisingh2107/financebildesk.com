@@ -6,6 +6,7 @@ import {
   Flag,
   Inbox,
   ListChecks,
+  MessageSquare,
   ScrollText,
   Swords,
   Smartphone,
@@ -184,6 +185,21 @@ function AdminHome() {
                 </Link>
               );
             })}
+            <Link
+              to="/admin/support"
+              className="group relative overflow-hidden rounded-3xl border border-line bg-card p-5 transition hover:border-copper/40"
+            >
+              <div className="relative flex items-start gap-4">
+                <div className="grid size-12 shrink-0 place-items-center rounded-2xl bg-ink text-paper">
+                  <MessageSquare className="size-5" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="font-display text-xl text-ink group-hover:text-copper">Support inbox</p>
+                  <p className="mt-1 text-sm leading-relaxed text-muted">Player messages and replies</p>
+                  <p className="mt-3 text-xs font-semibold tracking-wide text-copper uppercase">Open →</p>
+                </div>
+              </div>
+            </Link>
           </div>
         )}
 
@@ -264,6 +280,18 @@ function AdminHome() {
                   </Link>
                 );
               })}
+              <Link
+                to="/admin/support"
+                className="flex items-center gap-3 rounded-2xl border border-line bg-card p-4 transition hover:border-copper/40"
+              >
+                <div className="grid size-10 place-items-center rounded-xl bg-ink text-paper">
+                  <MessageSquare className="size-4" />
+                </div>
+                <div>
+                  <p className="font-medium">Support inbox</p>
+                  <p className="text-xs text-muted">Player messages and replies</p>
+                </div>
+              </Link>
               <Link
                 to="/admin/devices"
                 className="flex items-center gap-3 rounded-2xl border border-line bg-card p-4 transition hover:border-copper/40"

@@ -99,13 +99,20 @@ function TaskForm({
   onClose: () => void;
   onSaved: () => Promise<void>;
 }) {
-  const [category, setCategory] = useState(task?.category ?? "calling");
+  const [category, setCategory] = useState(task?.category ?? "campaign");
   const [title, setTitle] = useState(task?.title ?? "");
   const [description, setDescription] = useState(task?.description ?? "");
   const [instructions, setInstructions] = useState(task?.instructions ?? "");
   const [rewardRupees, setRewardRupees] = useState(task ? String(task.rewardCents / 100) : "25");
   const [contactNumber, setContactNumber] = useState(task?.contactNumber ?? "");
   const [externalLink, setExternalLink] = useState(task?.externalLink ?? "");
+  const [processText, setProcessText] = useState((task as any)?.processText ?? "");
+  const [campaignLink, setCampaignLink] = useState((task as any)?.campaignLink ?? "");
+  const [formLink, setFormLink] = useState((task as any)?.formLink ?? "");
+  const [extraLink, setExtraLink] = useState((task as any)?.extraLink ?? "");
+  const [extraLinkTitle, setExtraLinkTitle] = useState((task as any)?.extraLinkTitle ?? "");
+  const [importantNote, setImportantNote] = useState((task as any)?.importantNote ?? "");
+  const [youtubeUrl, setYoutubeUrl] = useState((task as any)?.youtubeUrl ?? "");
   const [startsAt, setStartsAt] = useState(task ? localInput(new Date(task.startsAt)) : localInput(new Date()));
   const [deadline, setDeadline] = useState(
     task ? localInput(new Date(task.deadline)) : localInput(new Date(Date.now() + 14 * 86400000)),
@@ -130,6 +137,13 @@ function TaskForm({
           rewardRupees: Number(rewardRupees),
           contactNumber,
           externalLink,
+          processText,
+          campaignLink,
+          formLink,
+          extraLink,
+          extraLinkTitle,
+          importantNote,
+          youtubeUrl,
           imageMode: task ? imageMode : imageData ? "replace" : "keep",
           imageData,
           startsAt,
@@ -172,6 +186,42 @@ function TaskForm({
       <Field label="Instructions" hint="One step per line.">
         <TextArea value={instructions} onChange={(e) => setInstructions(e.target.value)} required />
       </Field>
+
+      {category === "campaign" ? (
+        <div className="space-y-4 rounded-2xl border border-line bg-paper/50 p-4">
+          <p className="text-xs font-semibold tracking-wide text-muted uppercase">Campaign fields</p>
+          <Field label="Process">
+            <TextArea value={processText} onChange={(e) => setProcessText(e.target.value)} placeholder="What the user must do, step by step" />
+          </Field>
+          <Field label="Campaign link">
+            <TextInput value={campaignLink} onChange={(e) => setCampaignLink(e.target.value)} placeholder="https://" />
+          </Field>
+          <Field label="Form link">
+            <TextInput value={formLink} onChange={(e) => setFormLink(e.target.value)} placeholder="https://" />
+          </Field>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Extra link title">
+              <TextInput value={extraLinkTitle} onChange={(e) => setExtraLinkTitle(e.target.value)} placeholder="e.g. WhatsApp group" />
+            </Field>
+            <Field label="Extra link">
+              <TextInput value={extraLink} onChange={(e) => setExtraLink(e.target.value)} placeholder="https://" />
+            </Field>
+          </div>
+          <Field label="Important">
+            <TextArea value={importantNote} onChange={(e) => setImportantNote(e.target.value)} placeholder="Rules, warnings, notes" />
+          </Field>
+        </div>
+      ) : null}
+
+      {category === "yt" ? (
+        <div className="space-y-4 rounded-2xl border border-line bg-paper/50 p-4">
+          <p className="text-xs font-semibold tracking-wide text-muted uppercase">YT Work</p>
+          <Field label="YouTube video URL">
+            <TextInput value={youtubeUrl} onChange={(e) => setYoutubeUrl(e.target.value)} placeholder="https://youtube.com/watch?v=..." required={category === "yt"} />
+          </Field>
+          <p className="text-xs text-muted">Users watch 2–3 minutes, then submit proof. Reward above is what they get after approval.</p>
+        </div>
+      ) : null}
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Reward (₹)">
           <TextInput inputMode="decimal" value={rewardRupees} onChange={(e) => setRewardRupees(e.target.value)} required />
@@ -189,7 +239,7 @@ function TaskForm({
       <Field label="External link">
         <TextInput value={externalLink} onChange={(e) => setExternalLink(e.target.value)} placeholder="https://" />
       </Field>
-      <Field label="QR or task image">
+      <Field label="Task image (optional)">
         <input
           type="file"
           accept="image/jpeg,image/png,image/webp,image/svg+xml"

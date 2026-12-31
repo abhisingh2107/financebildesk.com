@@ -209,7 +209,12 @@ function Cup() {
       ) : null}
 
       {row.canProvideRoom ? (
-        <ProvideRoomForm tournamentId={row.id} onDone={async () => { await queryClient.invalidateQueries({ queryKey: ["cup", tournamentId] }); }} />
+        <ProvideRoomForm
+          tournamentId={row.id}
+          onDone={async () => {
+            await queryClient.invalidateQueries({ queryKey: ["cup", tournamentId] });
+          }}
+        />
       ) : null}
 
       {row.roster ? (
@@ -492,7 +497,10 @@ function ProvideRoomForm({ tournamentId, onDone }: { tournamentId: string; onDon
   return (
     <section className="rounded-3xl border border-amber-300 bg-amber-50 p-5">
       <h2 className="font-display text-2xl">Create room for staff</h2>
-      <p className="mt-1 text-sm text-muted">Staff asked you to create the custom room. Enter Room ID and password after you create it in BGMI.</p>
+      <p className="mt-1 text-sm text-muted">
+        Owner/admin asked you to create the custom room. Open BGMI, create the room, then enter Room ID and password here and submit.
+        Staff will publish it for all registered players.
+      </p>
       <div className="mt-3 grid gap-3 sm:grid-cols-2">
         <Field label="Room ID"><TextInput value={roomId} onChange={(e) => setRoomId(e.target.value)} placeholder="e.g. qwert" /></Field>
         <Field label="Password"><TextInput value={password} onChange={(e) => setPassword(e.target.value)} placeholder="e.g. 12345" /></Field>

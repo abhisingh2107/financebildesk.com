@@ -3,7 +3,60 @@ import { authMiddleware } from "@/lib/auth/middleware";
 import { getSql, type Sql } from "@/lib/db"
 import { pruneUserNotifications } from "@/lib/notifications-prune";
 
-const CATS = ["calling", "app", "review", "qr"] as const;
+const CATS = ["app", "review", "yt", "campaign"] as const;
+
+async function ensureTaskMeta(sql: Sql) {
+  await sql`alter table tasks add column if not exists meta jsonb not null default '{}'::jsonb`;
+  await sql`alter table submissions add column if not exists proof_image_2 text`;
+}
+
+let workCategoriesReady: Promise<void> | null = null;
+
+/** Old DB check only allowed calling/app/review/qr. YT and Campaign were rejected on insert. */
+export async function ensureWorkCategories(sql: Sql) {
+  workCategoriesReady ??= (async () => {
+    await sql`alter table tasks drop constraint if exists tasks_category_check`;
+    await sql`alter table tasks drop constraint if exists task_category_check`;
+    await sql`
+      alter table tasks add constraint tasks_category_check
+      check (category in ('calling', 'app', 'review', 'qr', 'yt', 'campaign'))
+    `;
+    await sql`
+      update platform_settings
+      set categories = (
+        select coalesce(jsonb_agg(elem), '[]'::jsonb)
+        from (
+          select distinct elem from (
+            select jsonb_array_elements_text(categories) as elem
+            union all select 'yt'
+            union all select 'campaign'
+          ) u
+        ) s
+      )
+      where id = 1
+        and (not (categories ? 'yt') or not (categories ? 'campaign'))
+    `;
+  })().catch((error) => {
+    workCategoriesReady = null;
+    throw error;
+  });
+  return workCategoriesReady;
+}
+
+function readMeta(meta: unknown) {
+  const m = meta && typeof meta === "object" && !Array.isArray(meta) ? (meta as Record<string, unknown>) : {};
+  const s = (k: string) => String(m[k] ?? "").trim();
+  return {
+    processText: s("processText"),
+    campaignLink: s("campaignLink"),
+    formLink: s("formLink"),
+    extraLink: s("extraLink"),
+    extraLinkTitle: s("extraLinkTitle"),
+    importantNote: s("importantNote"),
+    youtubeUrl: s("youtubeUrl"),
+  };
+}
+
 const METHODS = ["upi", "bank"] as const;
 type CategoryId = (typeof CATS)[number];
 type MethodId = (typeof METHODS)[number];
@@ -32,6 +85,7 @@ export type WalletSnap = {
   pendingCents: number;
   earnedCents: number;
   withdrawnCents: number;
+  wagerRemainingCents: number;
 };
 
 export type Me =
@@ -73,6 +127,14 @@ export type TaskCard = {
   deadline: string;
   active: boolean;
   myStatus: "pending" | "approved" | "rejected" | null;
+  /** Campaign / YT extra fields */
+  processText: string;
+  campaignLink: string;
+  formLink: string;
+  extraLink: string;
+  extraLinkTitle: string;
+  importantNote: string;
+  youtubeUrl: string;
 };
 
 export type TaskDetail = TaskCard & {
@@ -105,6 +167,7 @@ const WITHDRAW_MSG: Record<string, string> = {
   upi_required: "Enter a UPI ID.",
   bank_required: "Enter the account holder, account number, and IFSC.",
   deposit_required: "Deposit at least ₹100 once (approved) before you can withdraw. Bonus balance alone cannot be withdrawn first.",
+  wager_locked: "Finish your bonus wager (3×) before withdrawing. Check remaining wager on this page.",
   duplicate: "You already have a withdrawal in progress.",
   insufficient: "Your available balance does not cover that amount.",
 };
@@ -377,7 +440,7 @@ export const getMe = createServerFn({ method: "GET" })
     const profile = profiles[0];
     if (!profile) throw new Error("Could not open your profile.");
     const wallets = await sql<WalletSnap & Record<string, number>>`
-      select available_cents, pending_cents, earned_cents, withdrawn_cents from wallets where user_id = ${context.userId}
+      select available_cents, pending_cents, earned_cents, withdrawn_cents, coalesce(wager_remaining_cents, 0)::int as wager_remaining_cents from wallets where user_id = ${context.userId}
     `;
     const wallet = wallets[0];
     const counts = await sql<{
@@ -431,6 +494,7 @@ export const getMe = createServerFn({ method: "GET" })
         pendingCents: Number(wallet?.pending_cents ?? 0),
         earnedCents: Number(wallet?.earned_cents ?? 0),
         withdrawnCents: Number(wallet?.withdrawn_cents ?? 0),
+        wagerRemainingCents: Number((wallet as { wager_remaining_cents?: number } | undefined)?.wager_remaining_cents ?? 0),
       },
       approvedCount: Number(c?.approved ?? 0),
       rejectedCount: Number(c?.rejected ?? 0),
@@ -455,9 +519,11 @@ type TaskRow = {
   deadline: string;
   active: boolean;
   my_status: "pending" | "approved" | "rejected" | null;
+  meta?: unknown;
 };
 
 function toCard(row: TaskRow): TaskCard {
+  const meta = readMeta(row.meta);
   return {
     id: row.id,
     category: row.category,
@@ -472,6 +538,7 @@ function toCard(row: TaskRow): TaskCard {
     deadline: row.deadline,
     active: Boolean(row.active),
     myStatus: row.my_status,
+    ...meta,
   };
 }
 
@@ -480,7 +547,7 @@ const TASK_COLS = `
   t.contact_number, t.external_link, (t.image_data is not null) as has_image,
   to_char(t.starts_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as starts_at,
   to_char(t.deadline at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as deadline,
-  t.active
+  t.active, coalesce(t.meta, '{}'::jsonb) as meta
 `;
 
 export const listTasks = createServerFn({ method: "GET" })
@@ -492,6 +559,8 @@ export const listTasks = createServerFn({ method: "GET" })
   })
   .handler(async ({ context, data: category }) => {
     const sql = await getSql();
+    await ensureTaskMeta(sql);
+    await ensureWorkCategories(sql);
     const settings = await loadSettings(sql);
     const rows = await sql<TaskRow>`
       select t.id, t.category, t.title, t.description, t.instructions, t.reward_cents,
@@ -544,17 +613,28 @@ export const submitTask = createServerFn({ method: "POST" })
     if (!isRecord(input)) throw new Error("Invalid submission.");
     const url = optionalText(input.url, 500);
     if (url && !/^https?:\/\//i.test(url)) throw new Error("Proof link must start with http:// or https://");
-    return { taskId: text(input.taskId, 1, 80, "Task"), note: optionalText(input.note, 2000), url, image: imageValue(input.image, false) };
+    return {
+      taskId: text(input.taskId, 1, 80, "Task"),
+      note: optionalText(input.note, 2000),
+      url,
+      image: imageValue(input.image, false),
+      image2: imageValue(input.image2, false),
+    };
   })
   .handler(async ({ context, data }) => {
     const sql = await getSql();
     await assertActive(sql, context.userId);
+    await ensureTaskMeta(sql);
+    await ensureWorkCategories(sql);
     const id = crypto.randomUUID();
     const rows = await sql<{ result: string }>`
       select submit_proof(${id}, ${context.userId}, ${data.taskId}, ${data.note}, ${data.url}, ${data.image}) as result
     `;
     const code = rows[0]?.result ?? "error";
     if (code !== "ok") throw new Error(SUBMIT_MSG[code] ?? "Could not submit.");
+    if (data.image2) {
+      await sql`update submissions set proof_image_2 = ${data.image2} where id = ${id}`;
+    }
     return { ok: true as const };
   });
 
@@ -770,6 +850,13 @@ export const adminSaveTask = createServerFn({ method: "POST" })
       rewardCents: Math.round(reward * 100),
       contactNumber: optionalText(input.contactNumber, 20),
       externalLink: link,
+      processText: optionalText(input.processText, 4000) || "",
+      campaignLink: optionalText(input.campaignLink, 500) || "",
+      formLink: optionalText(input.formLink, 500) || "",
+      extraLink: optionalText(input.extraLink, 500) || "",
+      extraLinkTitle: optionalText(input.extraLinkTitle, 80) || "",
+      importantNote: optionalText(input.importantNote, 2000) || "",
+      youtubeUrl: optionalText(input.youtubeUrl, 500) || "",
       imageMode,
       imageData: imageMode === "replace" ? imageValue(input.imageData, true) : null,
       startsAt: new Date(starts).toISOString(),
@@ -780,6 +867,17 @@ export const adminSaveTask = createServerFn({ method: "POST" })
   .handler(async ({ context, data }) => {
     const sql = await getSql();
     await requireAdminPerm(sql, context.userId, "work_tasks");
+    await ensureTaskMeta(sql);
+    await ensureWorkCategories(sql);
+    const metaJson = JSON.stringify({
+      processText: data.processText || "",
+      campaignLink: data.campaignLink || "",
+      formLink: data.formLink || "",
+      extraLink: data.extraLink || "",
+      extraLinkTitle: data.extraLinkTitle || "",
+      importantNote: data.importantNote || "",
+      youtubeUrl: data.youtubeUrl || "",
+    });
     if (data.imageMode === "replace" && !data.imageData) throw new Error("Choose an image.");
     if (data.id) {
       const existing = await sql<{ id: string }>`select id from tasks where id = ${data.id}`;
@@ -791,6 +889,7 @@ export const adminSaveTask = createServerFn({ method: "POST" })
       } else {
         await sql`update tasks set category=${data.category}, title=${data.title}, description=${data.description}, instructions=${data.instructions}, reward_cents=${data.rewardCents}, contact_number=${data.contactNumber}, external_link=${data.externalLink}, starts_at=${data.startsAt}, deadline=${data.deadline}, active=${data.active}, updated_at=now() where id=${data.id}`;
       }
+      await sql`update tasks set meta = ${metaJson}::jsonb where id = ${data.id}`;
       return { id: data.id };
     }
     const id = `task-${crypto.randomUUID().slice(0, 8)}`;
@@ -798,6 +897,7 @@ export const adminSaveTask = createServerFn({ method: "POST" })
       insert into tasks (id, category, title, description, instructions, reward_cents, contact_number, external_link, image_data, starts_at, deadline, active, created_by)
       values (${id}, ${data.category}, ${data.title}, ${data.description}, ${data.instructions}, ${data.rewardCents}, ${data.contactNumber}, ${data.externalLink}, ${data.imageData}, ${data.startsAt}, ${data.deadline}, ${data.active}, ${context.userId})
     `;
+    await sql`update tasks set meta = ${metaJson}::jsonb where id = ${id}`;
     return { id };
   });
 
@@ -949,7 +1049,7 @@ export const adminActWithdrawal = createServerFn({ method: "POST" })
 
 export type AdminUser = {
   userId: string; name: string; email: string; emailVerified: boolean; role: string; status: string;
-  registeredAt: string; availableCents: number; earnedCents: number;
+  registeredAt: string; availableCents: number; earnedCents: number; wagerRemainingCents: number;
 };
 
 export const adminSearchUsers = createServerFn({ method: "GET" })
@@ -977,7 +1077,7 @@ export const adminSearchUsers = createServerFn({ method: "GET" })
     }>(
       `select p.user_id, p.display_name as name, u."email" as email, u."emailVerified" as email_verified,
               p.role, p.status, to_char(u."createdAt" at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as registered_at,
-              w.available_cents, w.earned_cents
+              w.available_cents, w.earned_cents, coalesce(w.wager_remaining_cents, 0)::int as wager_remaining_cents
        from profiles p
        join "user" u on u."id" = p.user_id
        join wallets w on w.user_id = p.user_id
@@ -988,7 +1088,7 @@ export const adminSearchUsers = createServerFn({ method: "GET" })
     return rows.map((row) => ({
       userId: row.user_id, name: row.name, email: row.email, emailVerified: Boolean(row.email_verified),
       role: row.role, status: row.status, registeredAt: row.registered_at,
-      availableCents: Number(row.available_cents), earnedCents: Number(row.earned_cents),
+      availableCents: Number(row.available_cents), earnedCents: Number(row.earned_cents), wagerRemainingCents: Number(row.wager_remaining_cents ?? 0),
     }));
   });
 
@@ -1006,7 +1106,7 @@ export const adminUserDetail = createServerFn({ method: "GET" })
     }>`
       select p.user_id, p.display_name as name, u."email" as email, u."emailVerified" as email_verified, p.role, p.status,
         to_char(u."createdAt" at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as registered_at,
-        w.available_cents, w.earned_cents
+        w.available_cents, w.earned_cents, coalesce(w.wager_remaining_cents, 0)::int as wager_remaining_cents
       from profiles p join "user" u on u."id" = p.user_id join wallets w on w.user_id = p.user_id
       where p.user_id = ${userId}
     `;
@@ -1015,7 +1115,7 @@ export const adminUserDetail = createServerFn({ method: "GET" })
     const user: AdminUser = {
       userId: row.user_id, name: row.name, email: row.email, emailVerified: Boolean(row.email_verified),
       role: row.role, status: row.status, registeredAt: row.registered_at,
-      availableCents: Number(row.available_cents), earnedCents: Number(row.earned_cents),
+      availableCents: Number(row.available_cents), earnedCents: Number(row.earned_cents), wagerRemainingCents: Number(row.wager_remaining_cents ?? 0),
     };
     const tasks = await sql<{ id: string; title: string; status: string; reward_cents: number; created_at: string }>`
       select s.id, t.title, s.status, s.reward_cents, to_char(s.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as created_at

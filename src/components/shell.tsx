@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useRouterState } from "@tanstack/react-router";
 import {
   Banknote, Bell, CircleUser, Flag, Gift, House, Inbox, LayoutDashboard, ListChecks, Menu,
-  ScrollText, Settings, Shield, Smartphone, Swords, Trophy, Users, Wallet, X,
+  MessageSquare, ScrollText, Settings, Shield, Smartphone, Swords, Trophy, Users, Wallet, X,
   type LucideIcon,
 } from "lucide-react";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
@@ -52,6 +52,7 @@ const adminNav: { href: string; label: string; icon: LucideIcon; perm?: string; 
   { href: "/admin/tournaments", label: "Tournaments", icon: Trophy, perm: "tournament" },
   { href: "/admin/tdm", label: "TDM matches", icon: Swords, perm: "tdm_matches" },
   { href: "/admin/reports", label: "Cheating & Reports", icon: Flag, perm: "cheating_reports" },
+  { href: "/admin/support", label: "Support inbox", icon: MessageSquare, anyPerm: true },
   { href: "/admin/transactions", label: "Transactions", icon: ScrollText, perm: "transactions" },
   { href: "/admin/tasks", label: "Work tasks", icon: ListChecks, perm: "work_tasks" },
   { href: "/admin/submissions", label: "Submissions", icon: Inbox, perm: "work_tasks" },
@@ -88,6 +89,8 @@ function isActive(path: string, href: string) {
   if (href === "/" || href === "/admin") return path === href;
   return path === href || path.startsWith(`${href}/`);
 }
+
+const pendingRefApply = new Set<string>();
 
 export function BootScreen() {
   return (
@@ -172,6 +175,32 @@ function DeskFrame({ children, admin }: { children: ReactNode; admin: boolean })
   const [open, setOpen] = useState(false);
   const name = desk.settings.siteName || "Auric";
   useEffect(() => setOpen(false), [path]);
+  useEffect(() => {
+    let code = "";
+    try {
+      code = sessionStorage.getItem("auric_pending_ref")?.trim().toUpperCase() ?? "";
+    } catch {
+      return;
+    }
+    if (code.length < 4 || pendingRefApply.has(desk.userId)) return;
+    pendingRefApply.add(desk.userId);
+    void import("@/lib/play/api")
+      .then(({ applyReferralCode }) => applyReferralCode({ data: { code } }))
+      .then(async () => {
+        try { sessionStorage.removeItem("auric_pending_ref"); } catch { /* ignore */ }
+        const { toast } = await import("sonner");
+        toast.success("Referral code applied");
+      })
+      .catch(async (error) => {
+        const { errText } = await import("@/lib/earn/format");
+        const msg = errText(error);
+        if (/already applied|own code|not found|valid referral|registration is closed/i.test(msg)) {
+          try { sessionStorage.removeItem("auric_pending_ref"); } catch { /* ignore */ }
+        } else {
+          pendingRefApply.delete(desk.userId);
+        }
+      });
+  }, [desk.userId]);
 
   const isSecondary = Boolean(desk.isSecondaryAdmin) || (desk.role === "admin" && !desk.isOwner);
   const visibleAdminNav = filterAdminNav(desk);
