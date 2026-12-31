@@ -143,7 +143,7 @@ export async function setSecondaryAdminPermissionsServer(
   if (!target[0]) throw new Error("User not found.");
   if (target[0].is_owner) throw new Error("Owner account cannot be downgraded.");
 
-  // Only the 9 Owner-grantable keys are stored
+  // Only Owner-grantable keys are stored
   const clean: Record<string, boolean> = {};
   for (const key of ADMIN_PERMISSIONS) {
     if (permissions && permissions[key] === true) clean[key] = true;

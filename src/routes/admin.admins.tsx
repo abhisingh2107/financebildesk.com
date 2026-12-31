@@ -25,6 +25,7 @@ const PERMISSION_LABELS: { key: string; label: string }[] = [
   { key: "transactions", label: "7. Transaction" },
   { key: "work_tasks", label: "8. Work Task" },
   { key: "notifications", label: "9. Notification & Staff Alert" },
+  { key: "support_inbox", label: "10. Support inbox" },
 ];
 
 function actionLabel(action: string) {

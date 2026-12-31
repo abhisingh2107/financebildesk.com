@@ -392,7 +392,6 @@ export const createMatch = createServerFn({ method: "POST" })
       `;
       const result = created[0]?.create_tdm_match;
       if (result === "ok") {
-        try { await sql`select apply_wager_play(${context.userId}, ${data.fee})`; } catch { /* column may lag migrate */ }
         return { matchId };
       }
       if (result === "code_taken") continue;
@@ -436,7 +435,6 @@ export const joinMatch = createServerFn({ method: "POST" })
       if (status === "suspended") need("Your account is suspended.");
       need("Could not join. The seat may be taken, or your balance is short.");
     }
-    try { await sql`select apply_wager_play(${context.userId}, ${Number(match.entry_fee)})`; } catch { /* migrate lag */ }
     await lockFees(sql, match.id);
     // Real-time opponent notification: host learns that a player joined
     const hostId = match.created_by;
@@ -1899,7 +1897,7 @@ export const adminListSupport = createServerFn({ method: "GET" })
   })
   .handler(async ({ context, data }) => {
     const sql = await getSql();
-    await requireAdmin(sql, context.userId);
+    await requireAdminPerm(sql, context.userId, "support_inbox");
     await ensureSupportTables(sql);
     const rows = await sql<{
       id: string;
@@ -1943,7 +1941,7 @@ export const adminSupportThread = createServerFn({ method: "POST" })
   })
   .handler(async ({ context, data }) => {
     const sql = await getSql();
-    await requireAdmin(sql, context.userId);
+    await requireAdminPerm(sql, context.userId, "support_inbox");
     await ensureSupportTables(sql);
     const threads = await sql<{
       id: string;
@@ -1992,7 +1990,7 @@ export const adminReplySupport = createServerFn({ method: "POST" })
   })
   .handler(async ({ context, data }) => {
     const sql = await getSql();
-    await requireAdmin(sql, context.userId);
+    await requireAdminPerm(sql, context.userId, "support_inbox");
     await ensureSupportTables(sql);
     const threads = await sql<{ id: string; user_id: string }>`
       select id, user_id from support_threads where id = ${data.threadId}
@@ -2034,7 +2032,7 @@ export const adminSetSupportStatus = createServerFn({ method: "POST" })
   })
   .handler(async ({ context, data }) => {
     const sql = await getSql();
-    await requireAdmin(sql, context.userId);
+    await requireAdminPerm(sql, context.userId, "support_inbox");
     await ensureSupportTables(sql);
     const rows = await sql<{ id: string }>`
       update support_threads set status = ${data.status}, updated_at = now()

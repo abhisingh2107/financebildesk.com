@@ -36,6 +36,7 @@ import { Route as AdminReportsRouteImport } from './routes/admin.reports'
 import { Route as AdminRulesRouteImport } from './routes/admin.rules'
 import { Route as AdminSettingsRouteImport } from './routes/admin.settings'
 import { Route as AdminSubmissionsRouteImport } from './routes/admin.submissions'
+import { Route as AdminSupportRouteImport } from './routes/admin.support'
 import { Route as AdminTasksRouteImport } from './routes/admin.tasks'
 import { Route as AdminTdmRouteImport } from './routes/admin.tdm'
 import { Route as AdminTournamentsRouteImport } from './routes/admin.tournaments'
@@ -187,6 +188,11 @@ const AdminSubmissionsRoute = AdminSubmissionsRouteImport.update({
   path: '/submissions',
   getParentRoute: () => AdminRoute,
 } as any)
+const AdminSupportRoute = AdminSupportRouteImport.update({
+  id: '/support',
+  path: '/support',
+  getParentRoute: () => AdminRoute,
+} as any)
 const AdminTasksRoute = AdminTasksRouteImport.update({
   id: '/tasks',
   path: '/tasks',
@@ -290,6 +296,7 @@ export interface FileRoutesByFullPath {
   '/admin/rules': typeof AdminRulesRoute
   '/admin/settings': typeof AdminSettingsRoute
   '/admin/submissions': typeof AdminSubmissionsRoute
+  '/admin/support': typeof AdminSupportRoute
   '/admin/tasks': typeof AdminTasksRoute
   '/admin/tdm': typeof AdminTdmRoute
   '/admin/tournaments': typeof AdminTournamentsRoute
@@ -333,6 +340,7 @@ export interface FileRoutesByTo {
   '/admin/rules': typeof AdminRulesRoute
   '/admin/settings': typeof AdminSettingsRoute
   '/admin/submissions': typeof AdminSubmissionsRoute
+  '/admin/support': typeof AdminSupportRoute
   '/admin/tasks': typeof AdminTasksRoute
   '/admin/tdm': typeof AdminTdmRoute
   '/admin/tournaments': typeof AdminTournamentsRoute
@@ -378,6 +386,7 @@ export interface FileRoutesById {
   '/admin/rules': typeof AdminRulesRoute
   '/admin/settings': typeof AdminSettingsRoute
   '/admin/submissions': typeof AdminSubmissionsRoute
+  '/admin/support': typeof AdminSupportRoute
   '/admin/tasks': typeof AdminTasksRoute
   '/admin/tdm': typeof AdminTdmRoute
   '/admin/tournaments': typeof AdminTournamentsRoute
@@ -424,6 +433,7 @@ export interface FileRouteTypes {
     | '/admin/rules'
     | '/admin/settings'
     | '/admin/submissions'
+    | '/admin/support'
     | '/admin/tasks'
     | '/admin/tdm'
     | '/admin/tournaments'
@@ -467,6 +477,7 @@ export interface FileRouteTypes {
     | '/admin/rules'
     | '/admin/settings'
     | '/admin/submissions'
+    | '/admin/support'
     | '/admin/tasks'
     | '/admin/tdm'
     | '/admin/tournaments'
@@ -511,6 +522,7 @@ export interface FileRouteTypes {
     | '/admin/rules'
     | '/admin/settings'
     | '/admin/submissions'
+    | '/admin/support'
     | '/admin/tasks'
     | '/admin/tdm'
     | '/admin/tournaments'
@@ -747,6 +759,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminSubmissionsRouteImport
       parentRoute: typeof AdminRoute
     }
+    '/admin/support': {
+      id: '/admin/support'
+      path: '/support'
+      fullPath: '/admin/support'
+      preLoaderRoute: typeof AdminSupportRouteImport
+      parentRoute: typeof AdminRoute
+    }
     '/admin/tasks': {
       id: '/admin/tasks'
       path: '/tasks'
@@ -866,6 +885,7 @@ interface AdminRouteChildren {
   AdminRulesRoute: typeof AdminRulesRoute
   AdminSettingsRoute: typeof AdminSettingsRoute
   AdminSubmissionsRoute: typeof AdminSubmissionsRoute
+  AdminSupportRoute: typeof AdminSupportRoute
   AdminTasksRoute: typeof AdminTasksRoute
   AdminTdmRoute: typeof AdminTdmRoute
   AdminTournamentsRoute: typeof AdminTournamentsRoute
@@ -887,6 +907,7 @@ const AdminRouteChildren: AdminRouteChildren = {
   AdminRulesRoute: AdminRulesRoute,
   AdminSettingsRoute: AdminSettingsRoute,
   AdminSubmissionsRoute: AdminSubmissionsRoute,
+  AdminSupportRoute: AdminSupportRoute,
   AdminTasksRoute: AdminTasksRoute,
   AdminTdmRoute: AdminTdmRoute,
   AdminTournamentsRoute: AdminTournamentsRoute,
@@ -928,3 +949,12 @@ const rootRouteChildren: RootRouteChildren = {
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
   ._addFileTypes<FileRouteTypes>()
+
+import type { getRouter } from './router.tsx'
+import type { createStart } from '@tanstack/react-start'
+declare module '@tanstack/react-start' {
+  interface Register {
+    ssr: true
+    router: Awaited<ReturnType<typeof getRouter>>
+  }
+}

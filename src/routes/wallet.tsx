@@ -106,6 +106,7 @@ function WalletPage() {
   ).filter((item) => item.trim().length > 0);
   const upi = upis.length > 0 ? upis[upiCursor % upis.length] : "";
   const qr = qrs.length > 0 ? qrs[qrCursor % qrs.length] : "";
+  const wagerLocked = (desk.wallet?.wagerRemainingCents ?? 0) > 0;
 
   function cyclePay(kind: "upi" | "qr") {
     const list = kind === "upi" ? upis : qrs;
@@ -279,13 +280,12 @@ function WalletPage() {
       ) : null}
 
       {tab === "withdraw" ? (
-
-          {(desk.wallet?.wagerRemainingCents ?? 0) > 0 ? (
+        <>
+          {wagerLocked ? (
             <div className="mb-4 rounded-3xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
               <p className="font-semibold">Bonus wager remaining</p>
               <p className="mt-1">
-                You still need to play through <strong>{inr(desk.wallet.wagerRemainingCents)}</strong> (entry fees on TDM / tournaments count).
-                Withdrawals stay locked until this hits ₹0.
+                You still need to play through <strong>{inr(desk.wallet?.wagerRemainingCents ?? 0)}</strong>. Only a finished TDM (win or loss) counts. Cancelled or refunded matches do not.
               </p>
             </div>
           ) : null}
@@ -330,7 +330,7 @@ function WalletPage() {
                 </Field>
               </div>
             )}
-            <Button type="submit" disabled={busy || desk.status !== "active" || desk.settings.maintenanceMode || (desk.wallet?.wagerRemainingCents ?? 0) > 0}>
+            <Button type="submit" disabled={busy || desk.status !== "active" || desk.settings.maintenanceMode || wagerLocked}>
               {busy ? "Reserving…" : "Submit withdrawal"}
             </Button>
           </form>
@@ -357,6 +357,7 @@ function WalletPage() {
             </div>
           </section>
         </div>
+        </>
       ) : null}
 
     </div>

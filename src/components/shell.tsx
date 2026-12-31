@@ -52,7 +52,7 @@ const adminNav: { href: string; label: string; icon: LucideIcon; perm?: string; 
   { href: "/admin/tournaments", label: "Tournaments", icon: Trophy, perm: "tournament" },
   { href: "/admin/tdm", label: "TDM matches", icon: Swords, perm: "tdm_matches" },
   { href: "/admin/reports", label: "Cheating & Reports", icon: Flag, perm: "cheating_reports" },
-  { href: "/admin/support", label: "Support inbox", icon: MessageSquare, anyPerm: true },
+  { href: "/admin/support", label: "Support inbox", icon: MessageSquare, perm: "support_inbox" },
   { href: "/admin/transactions", label: "Transactions", icon: ScrollText, perm: "transactions" },
   { href: "/admin/tasks", label: "Work tasks", icon: ListChecks, perm: "work_tasks" },
   { href: "/admin/submissions", label: "Submissions", icon: Inbox, perm: "work_tasks" },
